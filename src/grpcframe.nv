@@ -1,9 +1,6 @@
 // grpcframe — five bytes in front of every message, and the deframer
 // that reads them back.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // THE WHOLE FRAMING, IN ONE PARAGRAPH.  An HTTP/2 DATA stream carries
 // zero or more LENGTH-PREFIXED MESSAGES, and the prefix is five bytes:
 // one COMPRESSED FLAG, then a four-byte BIG-ENDIAN length.  That is
@@ -32,6 +29,7 @@
 // `maxReceiveMessageLength`.
 
 use std.bytes
+use grpcerr
 
 // What a deframer will not do, whatever it is asked.
 pub struct GrpcLimits
@@ -56,7 +54,7 @@ pub struct GrpcLimits
 //     println("${grpcframe.default_limits().max_message}")   // 4194304
 // ```
 pub fn default_limits() -> GrpcLimits []
-    todo("grpcframe.default_limits")
+    GrpcLimits { max_message: 4194304, max_pending: 4194304 + header_len() }
 
 // The limits for a server that will not be asked to hold much: a
 // 64 KiB message.
@@ -64,7 +62,7 @@ pub fn default_limits() -> GrpcLimits []
 // Named rather than left to a caller to assemble, because the numbers
 // that matter are the ones somebody chose on purpose.
 pub fn small_limits() -> GrpcLimits []
-    todo("grpcframe.small_limits")
+    GrpcLimits { max_message: 65536, max_pending: 65536 + header_len() }
 
 // The five-byte prefix, read.
 //
@@ -86,7 +84,7 @@ pub struct GrpcFrameHead
 
 // How many bytes a frame's header occupies: 5.
 pub fn header_len() -> Int []
-    todo("grpcframe.header_len")
+    5
 
 // The largest length four bytes can announce: 4,294,967,295.
 //
@@ -94,7 +92,7 @@ pub fn header_len() -> Int []
 // that matters — and here because it is the bound a reader must not
 // overflow past.
 pub fn max_encodable_len() -> Int []
-    todo("grpcframe.max_encodable_len")
+    4294967295
 
 // How many bytes a framed message of `body_len` occupies: `body_len`
 // plus five.
@@ -106,7 +104,7 @@ pub fn max_encodable_len() -> Int []
 //     println("${grpcframe.framed_len(3)}")   // 8
 // ```
 pub fn framed_len(body_len: Int) -> Int []
-    todo("grpcframe.framed_len")
+    header_len() + body_len
 
 // Write one frame header into the caller's buffer, and answer the byte
 // count.
@@ -126,7 +124,34 @@ pub fn framed_len(body_len: Int) -> Int []
 // ```
 pub fn write_header_into(compressed: Bool, body_len: Int,
                          var dst: Cursor) -> Result<Int, GrpcEncodeError> []
-    todo("grpcframe.write_header_into")
+    let left = dst.remaining()
+    if left < header_len()
+        Err(GrpcBufferTooSmall(need: header_len(), left: left))
+    else
+        let flag = if compressed
+            1
+        else
+            0
+        dst.put_u8(flag)
+        // Network order, one byte at a time, because the cursor's own
+        // order is whatever the caller made it with.
+        dst.put_u8(body_len / 16777216 % 256)
+        dst.put_u8(body_len / 65536 % 256)
+        dst.put_u8(body_len / 256 % 256)
+        dst.put_u8(body_len % 256)
+        Ok(header_len())
+
+// The four big-endian bytes at `len_at` as a number.
+//
+// The encoder and the decoder have to agree about the byte order, and
+// one reader is the only way to be sure of it.  It does not check its
+// bounds; every caller has checked for the five bytes before it calls.
+fn announced_len(buf: Bytes, len_at: Int) -> Int
+    let a = bytes.byte_at(buf, len_at) ?? 0
+    let b = bytes.byte_at(buf, len_at + 1) ?? 0
+    let c = bytes.byte_at(buf, len_at + 2) ?? 0
+    let d = bytes.byte_at(buf, len_at + 3) ?? 0
+    a * 16777216 + b * 65536 + c * 256 + d
 
 // Read one frame header at `off`.
 //
@@ -135,7 +160,15 @@ pub fn write_header_into(compressed: Bool, body_len: Int,
 // not applied here — this function answers what the bytes say, and the
 // deframer is what refuses.
 pub fn read_header_at(src: Bytes, off: Int) -> Result<GrpcFrameHead, GrpcDecodeError> []
-    todo("grpcframe.read_header_at")
+    let held = bytes.len(src) - off
+    if held < header_len()
+        Err(GrpcFrameTruncated(at: off, need: header_len() - held))
+    else
+        let flag = bytes.byte_at(src, off) ?? 0
+        if flag > 1
+            Err(GrpcBadCompressedFlag(at: off, flag: flag))
+        else
+            Ok(GrpcFrameHead { flag: flag, len: announced_len(src, off + 1) })
 
 // One whole framed message: its header and its body, allocated.
 //
@@ -154,7 +187,14 @@ pub fn read_header_at(src: Bytes, off: Int) -> Result<GrpcFrameHead, GrpcDecodeE
 //         Err(e)  => println(e.message())
 // ```
 pub fn frame(body: Bytes, compressed: Bool, limits: GrpcLimits) -> Result<Bytes, GrpcEncodeError> []
-    todo("grpcframe.frame")
+    let body_len = bytes.len(body)
+    if body_len > limits.max_message
+        Err(GrpcMessageTooLarge(len: body_len, limit: limits.max_message))
+    else
+        var c = bytes.cursor_be(bytes.zeros(framed_len(body_len)))
+        let wrote = write_header_into(compressed, body_len, var c)!
+        c.put_bytes(body)
+        Ok(bytes.slice(c.finish(), 0, wrote + body_len))
 
 // ── the deframer ────────────────────────────────────────────────────
 
@@ -183,7 +223,7 @@ pub struct GrpcDeframer
 // message streams and sharing a deframer between them would interleave
 // two halves of two messages.
 pub fn deframer(limits: GrpcLimits) -> GrpcDeframer []
-    todo("grpcframe.deframer")
+    GrpcDeframer { limits: limits, pending: bytes.zeros(0), offset: 0, want: 0 }
 
 // One turn of the deframer: the deframer after the step, the messages
 // that finished, and how many more bytes the one in progress needs.
@@ -197,6 +237,75 @@ pub struct GrpcDeframeStep
     deframer: GrpcDeframer
     messages: [GrpcMessage]
     need: Int
+
+// What the stream still owes the frame it stopped in: the header's own
+// bytes before the header has all arrived, and exactly the body after
+// that.  `finish` reports it, so a caller hears how much was missing
+// rather than how much had arrived.
+fn missing_of(pending: Bytes) -> Int
+    let held = bytes.len(pending)
+    if held < header_len()
+        header_len() - held
+    else
+        header_len() + announced_len(pending, 1) - held
+
+// What the deframer is waiting for: nothing between messages, the
+// header's own five bytes while the header is still arriving, and the
+// exact remainder once a header has said how long the body is.
+fn need_of(pending: Bytes) -> Int
+    let held = bytes.len(pending)
+    if held == 0
+        0
+    else if held < header_len()
+        header_len()
+    else
+        missing_of(pending)
+
+// Cut every whole message out of `buf`, which is what was pending plus
+// what just arrived.  A frame that cannot be finished yet stays
+// pending; the first refusal stops the walk, because the offset it
+// carries points at the fault and not at the bytes after it.
+fn drain(limits: GrpcLimits, buf: Bytes, base: Int) -> Result<GrpcDeframeStep, GrpcDecodeError> []
+    let total = bytes.len(buf)
+    var at = 0
+    var more = true
+    var refused: ?GrpcDecodeError = None
+    var found: [GrpcMessage] = []
+    while more
+        let left = total - at
+        if left < header_len()
+            more = false
+        else
+            let flag = bytes.byte_at(buf, at) ?? 0
+            let body_len = announced_len(buf, at + 1)
+            if flag > 1
+                refused = Some(GrpcBadCompressedFlag(at: base + at, flag: flag))
+                more = false
+            else if body_len > limits.max_message
+                refused = Some(GrpcFrameTooLarge(at: base + at, len: body_len,
+                    limit: limits.max_message))
+                more = false
+            else if header_len() + body_len > limits.max_pending
+                refused = Some(GrpcFrameTooLarge(at: base + at, len: body_len,
+                    limit: limits.max_pending))
+                more = false
+            else if left < header_len() + body_len
+                more = false
+            else
+                let body = bytes.slice(buf, at + header_len(),
+                    at + header_len() + body_len)
+                list.push(found, GrpcMessage { compressed: flag == 1, body: body })
+                at = at + header_len() + body_len
+    match refused
+        Some(e) => Err(e)
+        None    =>
+            let rest = bytes.slice(buf, at, total)
+            let want = need_of(rest)
+            Ok(GrpcDeframeStep {
+                deframer: GrpcDeframer { limits: limits, pending: rest,
+                    offset: base + total, want: want },
+                messages: found,
+                need: want })
 
 // Feed a chunk of DATA and take every message that finished.
 //
@@ -217,7 +326,9 @@ pub struct GrpcDeframeStep
 //         Err(e) => println(e.message())
 // ```
 pub fn feed(d: GrpcDeframer, chunk: [u8]) -> Result<GrpcDeframeStep, GrpcDecodeError> []
-    todo("grpcframe.feed")
+    let arrived = bytes.from_byte_list(chunk)
+    let buf = bytes.concat([d.pending, arrived])
+    drain(d.limits, buf, d.offset)
 
 // Say that this direction of the stream has ended.
 //
@@ -225,26 +336,32 @@ pub fn feed(d: GrpcDeframer, chunk: [u8]) -> Result<GrpcDeframeStep, GrpcDecodeE
 // exactly on a message boundary answers a step with nothing in it,
 // which is the ordinary end of a call.
 pub fn finish(d: GrpcDeframer) -> Result<GrpcDeframeStep, GrpcDecodeError> []
-    todo("grpcframe.finish")
+    if at_boundary(d)
+        Ok(GrpcDeframeStep { deframer: d, messages: [], need: 0 })
+    else
+        Err(GrpcFrameTruncated(at: d.offset - pending_len(d),
+            need: missing_of(d.pending)))
 
 // How many bytes the deframer has consumed since it was made.
 //
 // The number every `GrpcDecodeError`'s `at` is counted in.
 pub fn offset(d: GrpcDeframer) -> Int []
-    todo("grpcframe.offset")
+    d.offset
 
 // How many fed bytes are waiting for the rest of their message.
 pub fn pending_len(d: GrpcDeframer) -> Int []
-    todo("grpcframe.pending_len")
+    bytes.len(d.pending)
 
 // Whether the deframer is between messages, and so would accept
 // `finish` without refusing.
 pub fn at_boundary(d: GrpcDeframer) -> Bool []
-    todo("grpcframe.at_boundary")
+    bytes.len(d.pending) == 0
 
 // Every message in a buffer the caller already holds entirely.
 //
 // The convenience over `feed` and `finish` for a unary call, where the
 // whole body arrived in one piece.
 pub fn deframe_all(src: Bytes, limits: GrpcLimits) -> Result<[GrpcMessage], GrpcDecodeError> []
-    todo("grpcframe.deframe_all")
+    let step = feed(deframer(limits), bytes.to_byte_list(src))!
+    let _ = finish(step.deframer)!
+    Ok(step.messages[:])

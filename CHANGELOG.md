@@ -4,6 +4,91 @@ Every published version, newest first. This file is on the publish
 allow-list, so it travels with the package: it is the only thing a
 consumer deciding whether to upgrade can read.
 
+## Unreleased — 2026-10-13
+
+### Fixed
+
+- **A server answers as soon as it has read the request head.**
+  `on_headers` on a server leaves the call in `GrpcHeadersSent` — the
+  request head has crossed and the response head has not — instead of
+  `GrpcOpen`, and `start_response` accepts a response head there, so a
+  bidirectional call can start while the client is still sending.
+  `trailers_only` is accepted there too, so a refusal goes out the
+  moment the path is read.
+- **A server's response head is tracked across the client's
+  half-close.**  `start_response` after the half-close keeps the call
+  `GrpcHalfClosedRemote` instead of reopening it; a second head is
+  refused in every state; `send_message` and `finish_response` on a
+  server are refused until the head has gone, because a trailers frame
+  with no head before it carries no `:status`.
+- A `grpc-timeout` value that names more nanoseconds than an Int holds is answered as the largest Int instead of overflowing the multiplication.
+
+### Added
+
+- `grpccall.response_started(c)` — whether a server's response head
+  has gone out, which is what a host asks to choose between
+  `trailers_only` and `finish_response`.  `GrpcCall` gains the field
+  that holds it; the struct is opaque, and a caller builds one with
+  `grpccall.call`.
+## 0.1.0 — 2026-10-11
+
+**The implementation.**  Every body the interface release published as
+`todo()` is written.  `novo test --isolate tests` is green over two
+suites and 103 tests, no run reports a leak, and the merged per-line
+coverage of `src/` is 661 of 662 instrumented lines — every line but
+the one the marker below excuses.
+
+### Added
+
+- `grpcframe` — the five-byte prefix written into the caller's cursor
+  and read back, both size limits checked before a byte is reserved,
+  and the deframer: `feed` cuts every whole message out of what
+  arrived, `finish` says how much the stream still owed, and `need` is
+  the exact number the next chunk has to bring rather than a hint.
+- `grpcstatus` — the seventeen codes through their numbers, their
+  names and their decoding legs, the retryable subset, the two tables
+  that map an HTTP status and an HTTP/2 reset onto a code, the
+  percent-encoding of `grpc-message` in both directions, and the
+  trailers value a call ends with.
+- `grpcmeta` — metadata and its three name rules, refused rather than
+  corrected, the `application/grpc` content type with its `+subtype`
+  forms, and `grpc-timeout` in both directions with the eight-digit
+  bound the unit grammar imposes.
+- `grpcsvc` — `/package.Service/Method` built and parsed, the service
+  and method descriptors over protobuf-nv's, the four streaming shapes
+  and the message count each of them answers.
+- `grpccall` — one call as a state machine: the two starts, the four
+  receives, the sends and the half-close, the header sets it builds
+  for the wire, and a refusal that names what was asked for and the
+  state the call was actually in.
+- `grpcerr` — the two refusal enums, their `message` impls and
+  `decode_offset`, which is -1 rather than 0 for the variants that are
+  about a stream rather than a byte in it.
+- `tests/grpc_edge_tests.nv` — 36 tests over what the oracle suite
+  leaves: all seventeen codes both ways, every variant of both enums
+  rendered, the timeout grammar at its bound, a chunk boundary inside
+  the five-byte prefix, the metadata rules name by name, and every
+  send refusal a call answers.
+- The toolchain floor moves to 0.20.2, the compiler this release was
+  built, tested and measured against.
+
+### Known
+
+- **One `!` inside a struct literal is written as a `match` instead.**
+  A struct literal whose earlier field allocates and whose later field
+  ends in `!` leaks the earlier field's value when that `!` propagates
+  an `Err`.  It is filed as
+  `memory-perceus/a-bang-in-an-aggregate-literal-leaks-the-field-evaluated-before-it`
+  and reproduced against 0.20.2 while this was written.
+  `grpccall.trailers_of_headers` read `grpc-status-details-bin` with
+  such a `!`, after the decoded `grpc-message`, and leaked one string
+  per refused details value; the field is now read with a `match` and
+  the literal holds names only.  Put back when the filing closes.
+- **One line under `src/` is excused rather than covered.**
+  `grpccall.on_trailers` refuses a message that arrived before any
+  headers, and no peer can reach it: `on_data` refuses that message
+  first.  The `// cov: skip` marker above the line says so.
+
 ## 0.0.4 — 2026-09-28
 
 The dependency ranges move to the dependencies' current releases.  A

@@ -1,12 +1,6 @@
 // tests/grpc_codec_tests.nv — the protocol document's own worked
 // values, and the rules a wrong implementation gets wrong quietly.
 //
-// They COMPILE today and they FAIL at run, with `not implemented:
-// <module>.<fn>` from the `todo()` that is each body.  That is the
-// expected state of an interface release: the compiler has checked
-// every signature, every type and every effect row, and nothing else
-// has been checked because there is nothing else yet.
-//
 // WHERE THE VECTORS COME FROM.  gRPC's own `PROTOCOL-HTTP2.md` — the
 // request and response header sets, the `Timeout` grammar with its
 // `H M S m u n` units, the `Status-Code` list, the `Percent-Encoded`

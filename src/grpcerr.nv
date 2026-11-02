@@ -1,8 +1,5 @@
 // grpcerr — every way a gRPC stream can refuse to be read or written.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // TWO TYPES, BECAUSE THERE ARE TWO AUDIENCES
 //
 // `GrpcDecodeError` is "the peer sent something gRPC does not allow" —
@@ -97,7 +94,33 @@ impl Error for GrpcDecodeError
     //     // grpc: compressed flag 2 at byte 0 — the flag is 0 or 1
     // ```
     fn message(self) -> Str
-        todo("grpcerr.GrpcDecodeError.message")
+        match self
+            GrpcFrameTooLarge(at, len, limit) =>
+                "grpc: a frame at byte ${at} announced ${len} bytes, past the ${limit}-byte limit"
+            GrpcFrameTruncated(at, need)      =>
+                "grpc: the stream ended at byte ${at} with ${need} bytes of a message still to come"
+            GrpcBadCompressedFlag(at, flag)   =>
+                "grpc: compressed flag ${flag} at byte ${at} — the flag is 0 or 1"
+            GrpcCompressedWithoutEncoding(at) =>
+                "grpc: the message at byte ${at} is compressed and the stream named no grpc-encoding"
+            GrpcBadContentType(value)         =>
+                "grpc: content-type \"${value}\" is not application/grpc or one of its +subtype forms"
+            GrpcBadMetadataName(name, at)     =>
+                "grpc: metadata name \"${name}\" at ${at} is not one the protocol allows"
+            GrpcBadBinaryMetadata(name)       =>
+                "grpc: metadata \"${name}\" is a -bin name whose value is not valid base64"
+            GrpcBadTimeout(value)             =>
+                "grpc: grpc-timeout \"${value}\" is not up to eight digits followed by one of H M S m u n"
+            GrpcBadStatus(value)              =>
+                "grpc: grpc-status \"${value}\" is not a number in 0..=16"
+            GrpcMessageOutOfOrder(at)         =>
+                "grpc: a message arrived at byte ${at} where the protocol does not allow one"
+            GrpcTrailersWithoutHeaders        =>
+                "grpc: the trailers arrived with no headers before them"
+            GrpcNoTrailers(at)                =>
+                "grpc: the stream ended at byte ${at} without trailers"
+            GrpcStreamReset(http2_code)       =>
+                "grpc: the peer reset the stream with HTTP/2 error code ${http2_code}"
 
 // The byte a decode refusal stopped at, or -1 for the variants that are
 // about a whole stream rather than a byte in it.
@@ -105,7 +128,20 @@ impl Error for GrpcDecodeError
 // -1 rather than 0, because byte 0 exists and a caller that printed it
 // would have been told something false.
 pub fn decode_offset(e: GrpcDecodeError) -> Int []
-    todo("grpcerr.decode_offset")
+    match e
+        GrpcFrameTooLarge(at, _, _)       => at
+        GrpcFrameTruncated(at, _)         => at
+        GrpcBadCompressedFlag(at, _)      => at
+        GrpcCompressedWithoutEncoding(at) => at
+        GrpcMessageOutOfOrder(at)         => at
+        GrpcNoTrailers(at)                => at
+        GrpcBadContentType(_)             => 0 - 1
+        GrpcBadMetadataName(_, _)         => 0 - 1
+        GrpcBadBinaryMetadata(_)          => 0 - 1
+        GrpcBadTimeout(_)                 => 0 - 1
+        GrpcBadStatus(_)                  => 0 - 1
+        GrpcTrailersWithoutHeaders        => 0 - 1
+        GrpcStreamReset(_)                => 0 - 1
 
 // GrpcEncodeError is why something this package was asked to write
 // would not have been legal gRPC.
@@ -137,4 +173,18 @@ impl Error for GrpcEncodeError
     // Answer the one-line report.  There is no offset: nothing arrived,
     // so there is nothing to point at.
     fn message(self) -> Str
-        todo("grpcerr.GrpcEncodeError.message")
+        match self
+            GrpcMessageTooLarge(len, limit)   =>
+                "grpc: a ${len}-byte message is past the ${limit}-byte send limit"
+            GrpcBufferTooSmall(need, left)    =>
+                "grpc: the frame needs ${need} bytes and the buffer has ${left} left"
+            GrpcReservedMetadataName(name)    =>
+                "grpc: \"${name}\" is reserved — grpc- and : names belong to the protocol"
+            GrpcInvalidMetadataName(name)     =>
+                "grpc: metadata name \"${name}\" holds a character the protocol does not allow"
+            GrpcMetadataValueNotAllowed(name) =>
+                "grpc: the value under \"${name}\" is not allowed — -bin names carry bytes and text names carry printable ASCII"
+            GrpcTimeoutTooLong(nanos)         =>
+                "grpc: ${nanos} nanoseconds needs more than eight digits in every timeout unit"
+            GrpcWrongState(what, state)       =>
+                "grpc: cannot ${what} while the call is ${state}"

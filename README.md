@@ -11,12 +11,6 @@ them are [protobuf-nv](https://novo-lang.org/packages/protobuf-nv)'s, and
 the client and server that put the three together are
 [grpc-nv](https://novo-lang.org/packages/grpc-nv)'s.
 
-**Status: NOT IMPLEMENTED — interface only.** Every function is declared
-with its full signature, but every body is a `todo()` that panics when
-called. The package is published so its design can be reviewed and
-depended on before it is implemented. Version 0.1.0 will be the first
-working release.
-
 ## What gRPC is
 
 A call is one HTTP/2 stream. The method is named by the stream's `:path`
@@ -141,10 +135,8 @@ fn main() [io]
     // 5 NOT_FOUND
 ```
 
-Build and test with `novo pkg build` and `novo test`. Today `novo test`
-fails on purpose: every test reaches a `not implemented: <module>.<fn>`
-panic. The tests are the specification the implementation will have to
-satisfy.
+Build and test with `novo pkg build` and `novo test`. The answers in the
+comments above are what the example prints.
 
 ## What the package contains
 
@@ -297,6 +289,7 @@ forwards, use them without `grpccall`.
 
 ```bash
 novo test tests/grpc_codec_tests.nv     # 67 tests against the signatures
+novo test tests/grpc_edge_tests.nv      # 36 tests at the boundaries
 ```
 
 The values the suite asserts against are the protocol document's own: the
@@ -311,43 +304,14 @@ The suite also pins the five rules a wrong implementation breaks quietly:
 the big-endian length, `M` against `m`, the percent-encoded message, the
 trailers-only response, and the deadline a proxy must decrement.
 
-The tests compile today and fail at run, each on the `not implemented:
-<module>.<fn>` panic that is its body. That is the expected state of an
-interface release. They turn green one at a time as bodies land.
-
-## Implementation status
-
-| Item | Implemented |
-| --- | --- |
-| `grpcerr.decode_offset`, the two `message` impls | no |
-| `grpcframe.header_len`, `.max_encodable_len`, `.framed_len` | no |
-| `grpcframe.default_limits`, `.small_limits` | no |
-| `grpcframe.write_header_into`, `.read_header_at`, `.frame` | no |
-| `grpcframe.deframer`, `.feed`, `.finish`, `.deframe_all` | no |
-| `grpcframe.offset`, `.pending_len`, `.at_boundary` | no |
-| `grpcstatus.status_code`, `.status_of_code`, `.status_name`, `.status_of_name` | no |
-| `grpcstatus.is_retryable`, `.status_of_http`, `.status_of_stream_reset`, `.status_of_decode_error` | no |
-| `grpcstatus.trailers`, `.ok_trailers`, `.is_ok` | no |
-| `grpcstatus.encode_message`, `.decode_message` | no |
-| `grpcstatus.status_header`, `.message_header`, `.details_header` | no |
-| `grpcmeta.empty`, `.metadata`, `.get`, `.get_all`, `.has` | no |
-| `grpcmeta.set`, `.append`, `.remove`, `.entries_of`, `.count` | no |
-| `grpcmeta.is_valid_name`, `.is_reserved_name`, `.is_binary_name`, `.is_valid_text_value` | no |
-| `grpcmeta.content_type`, `.content_type_for`, `.is_grpc_content_type`, `.message_subtype` | no |
-| `grpcmeta.encoding_header`, `.accept_encoding_header`, `.timeout_header` | no |
-| `grpcmeta.unit_char`, `.unit_of_char`, `.unit_nanos`, `.max_timeout_digits` | no |
-| `grpcmeta.deadline_text`, `.deadline_of_text`, `.deadline_nanos`, `.deadline_of_nanos`, `.remaining` | no |
-| `grpcsvc.path_of`, `.parse_path`, `.full_name_of_path_service` | no |
-| `grpcsvc.services_of`, `.service_of`, `.method_of`, `.method_of_path`, `.method_desc` | no |
-| `grpcsvc.client_streams`, `.server_streams`, `.request_count`, `.response_count` | no |
-| `grpcsvc.reflection_service_name`, `.reflection_method_path`, `.health_service_name` | no |
-| `grpccall.call`, `.state_of`, `.state_name`, `.half_closed_local`, `.half_closed_remote` | no |
-| `grpccall.sent_count`, `.received_count`, `.trailers_of` | no |
-| `grpccall.start_request`, `.start_response`, `.trailers_only`, `.finish_response` | no |
-| `grpccall.send_message`, `.half_close`, `.cancel` | no |
-| `grpccall.on_headers`, `.on_data`, `.on_trailers`, `.on_reset`, `.on_connection_lost` | no |
-| `grpccall.request_headers`, `.response_headers`, `.trailer_headers` | no |
-| `grpccall.trailers_of_headers`, `.is_trailers_only` | no |
+The second suite walks what the first leaves: all seventeen codes
+through their numbers and their names, the two `message` impls over every
+variant of both enums, the timeout grammar at its eight-digit bound, a
+deframer fed a chunk boundary inside the five-byte prefix, the metadata
+rules name by name, and every refusal a call answers for a send in the
+wrong state. Between the two, every line under `src/` is covered except
+one: the trailers branch that needs a message to have arrived before any
+headers, which `on_data` refuses before it can happen.
 
 ## Licence
 

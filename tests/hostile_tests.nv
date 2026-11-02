@@ -1,0 +1,26 @@
+// hostile_tests.nv — deadline values that name more time than an Int holds.
+
+use std.test
+use grpcmeta
+
+// The nanoseconds a `grpc-timeout` value names, or -1 when it is refused.
+fn nanos_of(text: Str) -> Int
+    match grpcmeta.deadline_of_text(text)
+        Ok(d)  => grpcmeta.deadline_nanos(d)
+        Err(_) => -1
+
+@test
+fn test_eight_digits_of_hours_do_not_overflow() [io]
+    test.assert_eq(nanos_of("99999999H"), 9223372036854775807)
+
+@test
+fn test_eight_digits_of_minutes_do_not_overflow() [io]
+    test.assert_eq(nanos_of("99999999M"), 5999999940000000000)
+
+@test
+fn test_the_largest_nanosecond_count_is_kept() [io]
+    test.assert_eq(nanos_of("99999999n"), 99999999)
+
+@test
+fn test_an_honest_hour_is_exact() [io]
+    test.assert_eq(nanos_of("1H"), 3600000000000)

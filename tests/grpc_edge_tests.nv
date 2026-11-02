@@ -1,0 +1,913 @@
+// tests/grpc_edge_tests.nv — every refusal, the far ends of the
+// tables, and the states a call only reaches when something arrives
+// that the protocol does not allow.
+//
+// `grpc_codec_tests.nv` pins the protocol document's own values: one
+// frame, one status, one header set.  What is left is the other sixteen
+// codes, one case for each refusal variant, and the deframer's own
+// faults, which no well-behaved peer produces.
+
+use std.test
+use std.bytes
+use grpcframe
+use grpcstatus
+use grpcmeta
+use grpcsvc
+use grpccall
+use grpcerr
+
+// ── the helpers ─────────────────────────────────────────────────────
+
+// One header pair, named and valued exactly as the caller wrote it.
+// The entries are made directly because several of the names below are
+// ones `append` refuses on purpose, and a header set is what the host
+// already handed over anyway.
+fn entry(name: Str, value: Str) -> GrpcMetaEntry
+    GrpcMetaEntry { name: name, value: value,
+        is_binary: grpcmeta.is_binary_name(name) }
+
+// A header set with one pair in it.
+fn md_one(name: Str, value: Str) -> GrpcMetadata
+    grpcmeta.metadata([entry(name, value)])
+
+// A header set with two pairs in it.
+fn md_two(n1: Str, v1: Str, n2: Str, v2: Str) -> GrpcMetadata
+    grpcmeta.metadata([entry(n1, v1), entry(n2, v2)])
+
+// A pair set into a header set, which cannot fail on the names and
+// values below: a refusal here would be a bug, and the count
+// assertions downstream would report it as one.
+fn set_of(md: GrpcMetadata, name: Str, value: Str) -> GrpcMetadata
+    match grpcmeta.set(md, name, value)
+        Ok(out) => out
+        Err(_)  => grpcmeta.empty()
+
+// The value under one name, or "" — every name these tests read is one
+// they placed themselves.
+fn value_of(md: GrpcMetadata, name: Str) -> Str
+    grpcmeta.get(md, name) ?? ""
+
+// The unary method every client-side case calls.
+fn a_unary_method() -> GrpcMethodDesc
+    method_with(PbUnary)
+
+// The same method with the streaming shape the parameter names.
+fn method_with(shape: PbStreaming) -> GrpcMethodDesc
+    GrpcMethodDesc { service: ".acme.Orders", name: "Get",
+        path: "/acme.Orders/Get", input_type: ".acme.GetReq",
+        output_type: ".acme.Order", streaming: shape }
+
+// The kind of one header pair: a length-delimited field in a message
+// body nobody parses here.
+fn some_bytes() -> Bytes
+    bytes.from_hex("08011200") ?? bytes.zeros(0)
+
+fn a_client_call() -> GrpcCall
+    grpccall.call(GrpcClientSide, a_unary_method(), grpcframe.default_limits())
+
+fn a_server_call() -> GrpcCall
+    grpccall.call(GrpcServerSide, a_unary_method(), grpcframe.default_limits())
+
+// The response head a server sends: the content type and nothing else.
+fn response_head() -> GrpcMetadata
+    md_one("content-type", "application/grpc+proto")
+
+// A client call whose request has gone out.  The authority and scheme
+// are the oracle's, and every call here succeeds.
+fn started_client() -> GrpcCall
+    match grpccall.start_request(a_client_call(), "acme.example", "https",
+                                 grpcmeta.empty(), None)
+        Ok(s)  => s.call
+        Err(_) => a_client_call()
+
+// A client call that has seen the response head, which is where the
+// events that follow are allowed to happen.
+fn open_client() -> GrpcCall
+    let c = started_client()
+    match grpccall.on_headers(c, response_head())
+        Ok(s)  => s.call
+        Err(_) => c
+
+// A server call that has sent its response head.
+fn started_server() -> GrpcCall
+    match grpccall.start_response(a_server_call(), grpcmeta.empty())
+        Ok(s)  => s.call
+        Err(_) => a_server_call()
+
+// The call as the far end's trailers leave it: closed, with a status.
+fn after_trailers(c: GrpcCall, code: Str) -> GrpcCall
+    match grpccall.on_trailers(c, md_one("grpc-status", code))
+        Ok(s)  => s.call
+        Err(_) => c
+
+// A descriptor set with one service and two methods in it.
+fn a_set() -> PbFileSet
+    let svc = PbService { name: "Orders", full_name: ".acme.Orders",
+        methods: [a_pb_method("Get"), a_pb_method("Watch")],
+        deprecated: false, unknown: pbunknown.empty() }
+    let file = PbFile { name: "acme/order.proto", package: "acme",
+        syntax: PbProto3, dependency: [], public_dependency: [],
+        messages: [], enums: [], services: [svc], extensions: [],
+        options: PbFileOptions { deprecated: false, go_package: "",
+            java_package: "", unknown: pbunknown.empty() } }
+    PbFileSet { files: [file] }
+
+fn a_pb_method(name: Str) -> PbMethod
+    PbMethod { name: name, input_type: ".acme.GetReq",
+        output_type: ".acme.Order", streaming: PbUnary,
+        deprecated: false, unknown: pbunknown.empty() }
+
+// The nanoseconds a `grpc-timeout` value names, or -1 for a value the
+// reader refuses.
+fn nanos_of(text: Str) -> Int
+    match grpcmeta.deadline_of_text(text)
+        Ok(d)  => grpcmeta.deadline_nanos(d)
+        Err(_) => 0 - 1
+
+// Every send refusal is the same variant: what was asked for, and the
+// state the call was actually in.
+fn assert_wrong_state(e: GrpcEncodeError, state: Str)
+    match e
+        GrpcWrongState(_, s) => test.assert_eq(s, state)
+        _                    => test.fail("expected GrpcWrongState")
+
+// ── the seventeen codes ─────────────────────────────────────────────
+
+@test
+fn test_every_code_round_trips_through_its_number_and_its_name()
+    // The tables are transcribed from the specification, and a
+    // transcription is only trustworthy if every row is walked: one
+    // wrong digit is a status a caller reports as another status.
+    var seen = 0
+    for n in 0..17
+        let s = grpcstatus.status_of_code(n) ?? GrpcOk
+        test.assert_eq(grpcstatus.status_code(s), n)
+        let name = grpcstatus.status_name(s)
+        test.assert_eq(str.len(name) > 0, true)
+        let back = grpcstatus.status_of_name(name) ?? GrpcOk
+        test.assert_eq(grpcstatus.status_code(back), n)
+        seen = seen + 1
+    test.assert_eq(seen, 17)
+
+@test
+fn test_a_number_or_a_name_the_table_does_not_hold_is_not_a_status()
+    match grpcstatus.status_of_code(17)
+        Some(_) => test.fail("17 is past the last code")
+        None    => test.assert_eq(1, 1)
+    match grpcstatus.status_of_code(0 - 1)
+        Some(_) => test.fail("-1 is not a code")
+        None    => test.assert_eq(1, 1)
+    match grpcstatus.status_of_name("NO_SUCH_STATUS")
+        Some(_) => test.fail("that is not a status name")
+        None    => test.assert_eq(1, 1)
+    match grpcstatus.status_of_name("")
+        Some(_) => test.fail("the empty name is not a status")
+        None    => test.assert_eq(1, 1)
+
+@test
+fn test_every_decode_refusal_has_a_status_to_answer_it_with()
+    // The point of the table: an endpoint that finds a malformed frame
+    // should not have to choose between seventeen codes itself.
+    test.assert_eq(grpcstatus.status_name(grpcstatus.status_of_decode_error(
+        GrpcFrameTooLarge(at: 0, len: 9, limit: 4))),
+        "RESOURCE_EXHAUSTED")
+    test.assert_eq(grpcstatus.status_name(grpcstatus.status_of_decode_error(
+        GrpcBadContentType(value: "text/html"))),
+        "INVALID_ARGUMENT")
+    test.assert_eq(grpcstatus.status_name(grpcstatus.status_of_decode_error(
+        GrpcBadMetadataName(name: "X-Trace", at: 0))),
+        "INVALID_ARGUMENT")
+    test.assert_eq(grpcstatus.status_name(grpcstatus.status_of_decode_error(
+        GrpcBadBinaryMetadata(name: "k-bin"))),
+        "INVALID_ARGUMENT")
+    test.assert_eq(grpcstatus.status_name(grpcstatus.status_of_decode_error(
+        GrpcBadTimeout(value: "1Q"))),
+        "INVALID_ARGUMENT")
+    test.assert_eq(grpcstatus.status_name(grpcstatus.status_of_decode_error(
+        GrpcBadStatus(value: "99"))),
+        "UNKNOWN")
+    test.assert_eq(grpcstatus.status_name(grpcstatus.status_of_decode_error(
+        GrpcNoTrailers(at: 3))),
+        "UNKNOWN")
+    test.assert_eq(grpcstatus.status_name(grpcstatus.status_of_decode_error(
+        GrpcStreamReset(http2_code: 11))),
+        "RESOURCE_EXHAUSTED")
+    test.assert_eq(grpcstatus.status_name(grpcstatus.status_of_decode_error(
+        GrpcFrameTruncated(at: 0, need: 2))),
+        "INTERNAL")
+
+// ── the refusals, rendered ──────────────────────────────────────────
+
+@test
+fn test_every_decode_refusal_renders_a_line_and_an_offset()
+    let all = [GrpcFrameTooLarge(at: 1, len: 9, limit: 4),
+        GrpcFrameTruncated(at: 2, need: 3),
+        GrpcBadCompressedFlag(at: 3, flag: 7),
+        GrpcCompressedWithoutEncoding(at: 4),
+        GrpcBadContentType(value: "text/plain"),
+        GrpcBadMetadataName(name: "X-Trace", at: 5),
+        GrpcBadBinaryMetadata(name: "k-bin"),
+        GrpcBadTimeout(value: "1Q"),
+        GrpcBadStatus(value: "99"),
+        GrpcMessageOutOfOrder(at: 6),
+        GrpcTrailersWithoutHeaders,
+        GrpcNoTrailers(at: 7),
+        GrpcStreamReset(http2_code: 8)]
+    test.assert_eq(list.len(all), 13)
+    for i in 0..list.len(all)
+        let e = all[i]
+        test.assert_eq(str.len(e.message()) > 0, true)
+        test.assert_eq(grpcerr.decode_offset(e) >= 0 - 1, true)
+    // The ones that are about a byte in the stream carry it, and the
+    // ones that are about a whole stream carry -1.
+    test.assert_eq(grpcerr.decode_offset(GrpcFrameTooLarge(at: 1, len: 9, limit: 4)), 1)
+    test.assert_eq(grpcerr.decode_offset(GrpcFrameTruncated(at: 2, need: 3)), 2)
+    test.assert_eq(grpcerr.decode_offset(GrpcBadCompressedFlag(at: 3, flag: 7)), 3)
+    test.assert_eq(grpcerr.decode_offset(GrpcCompressedWithoutEncoding(at: 4)), 4)
+    test.assert_eq(grpcerr.decode_offset(GrpcMessageOutOfOrder(at: 6)), 6)
+    test.assert_eq(grpcerr.decode_offset(GrpcNoTrailers(at: 7)), 7)
+    test.assert_eq(grpcerr.decode_offset(GrpcBadContentType(value: "text/plain")), 0 - 1)
+    test.assert_eq(grpcerr.decode_offset(GrpcBadMetadataName(name: "X", at: 5)), 0 - 1)
+    test.assert_eq(grpcerr.decode_offset(GrpcBadBinaryMetadata(name: "k-bin")), 0 - 1)
+    test.assert_eq(grpcerr.decode_offset(GrpcBadTimeout(value: "1Q")), 0 - 1)
+    test.assert_eq(grpcerr.decode_offset(GrpcBadStatus(value: "99")), 0 - 1)
+    test.assert_eq(grpcerr.decode_offset(GrpcTrailersWithoutHeaders), 0 - 1)
+    test.assert_eq(grpcerr.decode_offset(GrpcStreamReset(http2_code: 8)), 0 - 1)
+
+@test
+fn test_every_encode_refusal_renders_a_line()
+    let all = [GrpcMessageTooLarge(len: 9, limit: 4),
+        GrpcBufferTooSmall(need: 5, left: 2),
+        GrpcReservedMetadataName(name: "grpc-status"),
+        GrpcInvalidMetadataName(name: "X-Trace"),
+        GrpcMetadataValueNotAllowed(name: "x-trace"),
+        GrpcTimeoutTooLong(nanos: 100000000),
+        GrpcWrongState(what: "send a message", state: "CLOSED")]
+    test.assert_eq(list.len(all), 7)
+    for i in 0..list.len(all)
+        let e = all[i]
+        test.assert_eq(str.len(e.message()) > 0, true)
+    let bad = GrpcBadStatus(value: "99")
+    test.assert_eq(bad.message(),
+        "grpc: grpc-status \"99\" is not a number in 0..=16")
+    let wrong = GrpcWrongState(what: "send a message", state: "CLOSED")
+    test.assert_eq(wrong.message(), "grpc: cannot send a message while the call is CLOSED")
+
+// ── the deframer's own faults ───────────────────────────────────────
+
+@test
+fn test_a_header_that_has_not_all_arrived_says_how_many_bytes_are_missing()
+    let three = bytes.from_hex("000000") ?? bytes.zeros(0)
+    match grpcframe.read_header_at(three, 0)
+        Ok(_)  => test.fail("three bytes are not a header")
+        Err(e) =>
+            match e
+                GrpcFrameTruncated(at, need) =>
+                    test.assert_eq(at, 0)
+                    test.assert_eq(need, 2)
+                _                            => test.fail("expected GrpcFrameTruncated")
+
+@test
+fn test_the_deframer_says_what_it_is_waiting_for_at_every_chunk_boundary()
+    // Two bytes of a five-byte header: five are owed, because the
+    // header is not something a caller can shorten.
+    match feed_hex("0000")
+        Ok(s)  => test.assert_eq(s.need, 5)
+        Err(e) => test.fail(e.message())
+    // And those two bytes are three short of a header if the stream
+    // ends there.
+    match feed_hex("0000")
+        Ok(s1) =>
+            match grpcframe.finish(s1.deframer)
+                Ok(_)  => test.fail("two header bytes are not a message")
+                Err(e) =>
+                    match e
+                        GrpcFrameTruncated(at, need) =>
+                            test.assert_eq(at, 0)
+                            test.assert_eq(need, 3)
+                        _                            => test.fail("expected GrpcFrameTruncated")
+        Err(e) => test.fail(e.message())
+
+// A whole frame fed in two pieces, so that the header itself is split.
+fn feed_hex(hex: Str) -> Result<GrpcDeframeStep, GrpcDecodeError>
+    let chunk = bytes.from_hex(hex) ?? bytes.zeros(0)
+    grpcframe.feed(grpcframe.deframer(grpcframe.default_limits()),
+        bytes.to_byte_list(chunk))
+
+@test
+fn test_a_compressed_flag_the_protocol_reserves_is_refused_where_it_arrived()
+    // 2 is one of the 254 values no implementation may guess at. The
+    // refusal comes from the five header bytes alone.
+    match feed_hex("0200000003")
+        Ok(_)  => test.fail("flag 2 is not a flag")
+        Err(e) =>
+            match e
+                GrpcBadCompressedFlag(at, flag) =>
+                    test.assert_eq(at, 0)
+                    test.assert_eq(flag, 2)
+                _                               => test.fail("expected GrpcBadCompressedFlag")
+
+@test
+fn test_a_compressed_frame_carries_the_flag_the_host_inflates_by()
+    // The flag says that the body is compressed and not with what: the
+    // host inflates it with whatever `grpc-encoding` named.
+    let body = bytes.from_hex("089601") ?? bytes.zeros(0)
+    match grpcframe.frame(body, true, grpcframe.default_limits())
+        Ok(wire) =>
+            test.assert_eq(bytes.to_hex(wire), "0100000003089601")
+            match grpcframe.deframe_all(wire, grpcframe.default_limits())
+                Ok(msgs) =>
+                    test.assert_eq(list.len(msgs), 1)
+                    test.assert_eq(msgs[0].compressed, true)
+                    test.assert_eq(bytes.to_hex(msgs[0].body), "089601")
+                Err(e)   => test.fail(e.message())
+        Err(e)   => test.fail(e.message())
+
+@test
+fn test_the_pending_limit_is_checked_before_a_body_byte_is_held()
+    // The number a header announces is an allocation instruction, so a
+    // caller that lowers the pending limit hears about it from the
+    // header rather than after the allocation.
+    let limits = GrpcLimits { max_message: 1000000, max_pending: 20 }
+    let wire = bytes.from_hex("0000000064") ?? bytes.zeros(0)
+    match grpcframe.feed(grpcframe.deframer(limits), bytes.to_byte_list(wire))
+        Ok(_)  => test.fail("100 bytes is past a 20-byte pending limit")
+        Err(e) =>
+            match e
+                GrpcFrameTooLarge(at, len, limit) =>
+                    test.assert_eq(at, 0)
+                    test.assert_eq(len, 100)
+                    test.assert_eq(limit, 20)
+                _                                 => test.fail("expected GrpcFrameTooLarge")
+
+@test
+fn test_deframe_all_refuses_a_buffer_that_ends_inside_a_message()
+    // Three bytes announced, two arrived: the convenience for a unary
+    // call is the same deframer, and it refuses the same way.
+    let wire = bytes.from_hex("00000000030896") ?? bytes.zeros(0)
+    match grpcframe.deframe_all(wire, grpcframe.default_limits())
+        Ok(_)  => test.fail("the message is one byte short")
+        Err(e) =>
+            match e
+                GrpcFrameTruncated(at, need) =>
+                    test.assert_eq(at, 0)
+                    test.assert_eq(need, 1)
+                _                            => test.fail("expected GrpcFrameTruncated")
+
+// ── metadata, written ───────────────────────────────────────────────
+
+@test
+fn test_set_places_a_pair_the_first_time_and_replaces_it_after()
+    let md = md_one("x-request-id", "abc")
+    test.assert_eq(grpcmeta.count(md), 1)
+    test.assert_eq(value_of(md, "x-request-id"), "abc")
+    // A second set replaces rather than appends, which is what makes a
+    // caller's retry idempotent.
+    let md2 = set_of(md, "x-request-id", "def")
+    test.assert_eq(grpcmeta.count(md2), 1)
+    test.assert_eq(value_of(md2, "x-request-id"), "def")
+    // And a set of a name that is not there appends it.
+    let md3 = set_of(md2, "x-trace", "one")
+    test.assert_eq(grpcmeta.count(md3), 2)
+    test.assert_eq(value_of(md3, "x-request-id"), "def")
+    test.assert_eq(value_of(md3, "x-trace"), "one")
+
+@test
+fn test_set_collapses_the_pairs_already_under_that_name()
+    // A name may be appended twice — the protocol allows it — and a
+    // set then has to leave exactly one pair behind.
+    let md = md_two("x-trace", "one", "x-trace", "two")
+    test.assert_eq(grpcmeta.count(md), 2)
+    let all = grpcmeta.get_all(md, "x-trace")
+    test.assert_eq(list.len(all), 2)
+    test.assert_eq(all[0], "one")
+    test.assert_eq(all[1], "two")
+    let md2 = set_of(md, "x-trace", "three")
+    test.assert_eq(grpcmeta.count(md2), 1)
+    test.assert_eq(value_of(md2, "x-trace"), "three")
+
+@test
+fn test_a_name_or_a_value_the_protocol_does_not_allow_is_refused_by_set_and_append()
+    // HTTP/2 header names are lower case, and a key that is not is a
+    // key the far end will not find.
+    match grpcmeta.set(grpcmeta.empty(), "X-Request-Id", "abc")
+        Ok(_)  => test.fail("upper case is not a header name")
+        Err(e) =>
+            match e
+                GrpcInvalidMetadataName(name) => test.assert_eq(name, "X-Request-Id")
+                _                             => test.fail("expected GrpcInvalidMetadataName")
+    match grpcmeta.set(grpcmeta.empty(), "x-request-id", "café")
+        Ok(_)  => test.fail("a text value is printable ASCII")
+        Err(e) =>
+            match e
+                GrpcMetadataValueNotAllowed(name) => test.assert_eq(name, "x-request-id")
+                _                                 => test.fail("expected GrpcMetadataValueNotAllowed")
+    match grpcmeta.append(grpcmeta.empty(), "X-Request-Id", "abc")
+        Ok(_)  => test.fail("upper case is not a header name")
+        Err(e) =>
+            match e
+                GrpcInvalidMetadataName(name) => test.assert_eq(name, "X-Request-Id")
+                _                             => test.fail("expected GrpcInvalidMetadataName")
+    match grpcmeta.append(grpcmeta.empty(), "x-request-id", "café")
+        Ok(_)  => test.fail("a text value is printable ASCII")
+        Err(e) =>
+            match e
+                GrpcMetadataValueNotAllowed(name) => test.assert_eq(name, "x-request-id")
+                _                                 => test.fail("expected GrpcMetadataValueNotAllowed")
+
+@test
+fn test_a_value_belongs_to_the_kind_of_name_it_travels_under()
+    test.assert_eq(grpcmeta.is_valid_text_value("printable ascii"), true)
+    test.assert_eq(grpcmeta.is_valid_text_value(""), true)
+    let tab = str.from_byte(0x09)
+    test.assert_eq(grpcmeta.is_valid_text_value(tab), false)
+    test.assert_eq(grpcmeta.is_valid_text_value("café"), false)
+
+@test
+fn test_remove_drops_every_pair_under_one_name()
+    // A name may be appended twice and a remove has to take both, which
+    // is the difference between it and a set.
+    let md = md_two("x-trace", "one", "x-trace", "two")
+    test.assert_eq(grpcmeta.count(grpcmeta.remove(md, "x-trace")), 0)
+    let pair = md_two("x-trace", "one", "x-request-id", "abc")
+    let kept = grpcmeta.remove(pair, "x-trace")
+    test.assert_eq(grpcmeta.count(kept), 1)
+    test.assert_eq(value_of(kept, "x-request-id"), "abc")
+    test.assert_eq(value_of(kept, "x-trace"), "")
+
+// ── the deadline, read ──────────────────────────────────────────────
+
+@test
+fn test_every_unit_character_reads_back_and_anything_else_does_not()
+    test.assert_eq(nanos_of("1H"), 3600000000000)
+    test.assert_eq(nanos_of("1M"), 60000000000)
+    test.assert_eq(nanos_of("1S"), 1000000000)
+    test.assert_eq(nanos_of("1m"), 1000000)
+    test.assert_eq(nanos_of("1u"), 1000)
+    test.assert_eq(nanos_of("1n"), 1)
+    test.assert_eq(nanos_of("1Q"), 0 - 1)
+    test.assert_eq(nanos_of("S"), 0 - 1)
+    test.assert_eq(nanos_of("123456789S"), 0 - 1)
+
+@test
+fn test_a_timeout_whose_digits_half_is_not_all_digits_is_refused()
+    // The grammar is digits and a unit, so a sign and a stray letter are
+    // values this reader will not guess at.
+    test.assert_eq(nanos_of("+5S"), 0 - 1)
+    test.assert_eq(nanos_of("1xS"), 0 - 1)
+    test.assert_eq(nanos_of("5S"), 5000000000)
+
+@test
+fn test_a_duration_no_unit_spells_in_eight_digits_is_refused()
+    // Rounding a deadline down cancels work that would have finished,
+    // and rounding it up outlives the caller, so neither is done.
+    match grpcmeta.deadline_of_nanos(100000001)
+        Ok(_)  => test.fail("no unit writes 100,000,001 nanoseconds in eight digits")
+        Err(e) =>
+            match e
+                GrpcTimeoutTooLong(nanos) => test.assert_eq(nanos, 100000001)
+                _                         => test.fail("expected GrpcTimeoutTooLong")
+    // And a negative duration is not a deadline at all.
+    match grpcmeta.deadline_of_nanos(0 - 1)
+        Ok(_)  => test.fail("time does not run backwards")
+        Err(e) =>
+            match e
+                GrpcTimeoutTooLong(nanos) => test.assert_eq(nanos, 0 - 1)
+                _                         => test.fail("expected GrpcTimeoutTooLong")
+
+// ── service descriptors, walked ─────────────────────────────────────
+
+@test
+fn test_a_descriptor_set_declares_its_services_and_their_methods()
+    let all = grpcsvc.services_of(a_set())
+    test.assert_eq(list.len(all), 1)
+    test.assert_eq(all[0].full_name, ".acme.Orders")
+    let ms = all[0].methods
+    test.assert_eq(list.len(ms), 2)
+    test.assert_eq(ms[0].name, "Get")
+    test.assert_eq(ms[0].path, "/acme.Orders/Get")
+    test.assert_eq(ms[1].path, "/acme.Orders/Watch")
+
+@test
+fn test_a_service_and_a_method_are_found_by_name_and_a_wrong_one_is_not()
+    let set = a_set()
+    match grpcsvc.service_of(set, ".acme.Orders")
+        Some(svc) =>
+            match grpcsvc.method_of(svc, "Watch")
+                Some(m) => test.assert_eq(m.path, "/acme.Orders/Watch")
+                None    => test.fail("Watch is declared")
+            match grpcsvc.method_of(svc, "Nope")
+                Some(_) => test.fail("Nope is not declared")
+                None    => test.assert_eq(1, 1)
+        None      => test.fail("the service is declared")
+    match grpcsvc.service_of(set, ".acme.Nope")
+        Some(_) => test.fail("that service is not declared")
+        None    => test.assert_eq(1, 1)
+
+@test
+fn test_a_path_routes_only_when_both_halves_are_declared()
+    let set = a_set()
+    match grpcsvc.method_of_path(set, "/acme.Orders/Get")
+        Some(m) => test.assert_eq(m.path, "/acme.Orders/Get")
+        None    => test.fail("the path routes")
+    // A path with no second slash, and one whose service is not there.
+    match grpcsvc.method_of_path(set, "/acme.Orders")
+        Some(_) => test.fail("a path has two segments")
+        None    => test.assert_eq(1, 1)
+    match grpcsvc.method_of_path(set, "/acme.Nope/Get")
+        Some(_) => test.fail("the service is not declared")
+        None    => test.assert_eq(1, 1)
+    match grpcsvc.method_of_path(set, "")
+        Some(_) => test.fail("the empty path routes nowhere")
+        None    => test.assert_eq(1, 1)
+
+@test
+fn test_a_path_with_a_third_segment_is_not_a_path()
+    // A gRPC path has exactly two segments, and a proxy that appended a
+    // third is not naming a method this package will answer.
+    match grpcsvc.parse_path("/acme.Orders/Get/Extra")
+        Some(_) => test.fail("a path has two segments")
+        None    => test.assert_eq(1, 1)
+    match grpcsvc.parse_path("/acme.Orders/")
+        Some(_) => test.fail("an empty method is not a method")
+        None    => test.assert_eq(1, 1)
+
+@test
+fn test_a_path_drops_the_leading_dot_it_carries_and_leaves_a_name_without_one()
+    // A descriptor's own spelling has the dot and the path does not; a
+    // router that compared the two forms would route nothing.
+    test.assert_eq(grpcsvc.path_of("acme.Orders", "Get"), "/acme.Orders/Get")
+    test.assert_eq(grpcsvc.path_of(".acme.Orders", "Get"), "/acme.Orders/Get")
+    test.assert_eq(grpcsvc.full_name_of_path_service("acme.Orders"), ".acme.Orders")
+    test.assert_eq(grpcsvc.full_name_of_path_service(".acme.Orders"), ".acme.Orders")
+
+@test
+fn test_each_of_the_four_streaming_shapes_answers_both_questions()
+    let shapes = [PbUnary, PbClientStream, PbServerStream, PbBidiStream]
+    var clients = 0
+    var servers = 0
+    for i in 0..list.len(shapes)
+        let m = method_with(shapes[i])
+        if grpcsvc.client_streams(m)
+            clients = clients + 1
+        if grpcsvc.server_streams(m)
+            servers = servers + 1
+    test.assert_eq(clients, 2)
+    test.assert_eq(servers, 2)
+    test.assert_eq(grpcsvc.request_count(method_with(PbClientStream)), 0 - 1)
+    test.assert_eq(grpcsvc.response_count(method_with(PbServerStream)), 0 - 1)
+
+// ── the call ────────────────────────────────────────────────────────
+
+// An empty DATA chunk, which is what a stream that ends between
+// messages delivers.
+fn no_chunk() -> [u8]
+    bytes.to_byte_list(bytes.zeros(0))
+
+@test
+fn test_every_state_a_call_can_be_in_has_a_name()
+    // The name is what a refusal quotes back, so a state that has none
+    // is a refusal with a hole in it.
+    test.assert_eq(grpccall.state_name(grpccall.state_of(a_client_call())), "IDLE")
+    test.assert_eq(grpccall.state_name(GrpcHeadersSent), "HEADERS_SENT")
+    test.assert_eq(grpccall.state_name(GrpcOpen), "OPEN")
+    test.assert_eq(grpccall.state_name(GrpcHalfClosedLocal), "HALF_CLOSED_LOCAL")
+    test.assert_eq(grpccall.state_name(GrpcHalfClosedRemote), "HALF_CLOSED_REMOTE")
+    test.assert_eq(grpccall.state_name(GrpcClosed), "CLOSED")
+    test.assert_eq(grpccall.state_name(GrpcAborted), "ABORTED")
+
+@test
+fn test_the_end_of_each_half_of_the_stream_moves_the_state()
+    // The far end ends first: this end is still sending.
+    match grpccall.on_data(open_client(), no_chunk(), true)
+        Ok(s)  =>
+            test.assert_eq(grpccall.state_name(grpccall.state_of(s.call)),
+                "HALF_CLOSED_REMOTE")
+            test.assert_eq(grpccall.half_closed_remote(s.call), true)
+            test.assert_eq(grpccall.half_closed_local(s.call), false)
+            test.assert_eq(list.len(s.events), 1)
+        Err(e) => test.fail(e.message())
+    // This end ends first, and then the far end's end closes the call:
+    // both halves are done, and the status is already in.
+    match grpccall.half_close(open_client())
+        Ok(s)  =>
+            test.assert_eq(grpccall.half_closed_local(s.call), true)
+            test.assert_eq(grpccall.half_closed_remote(s.call), false)
+            match s.actions[0]
+                GrpcSendEndStream => test.assert_eq(1, 1)
+                _                 => test.fail("expected GrpcSendEndStream")
+            match grpccall.on_data(s.call, no_chunk(), true)
+                Ok(s2) =>
+                    test.assert_eq(grpccall.state_name(grpccall.state_of(s2.call)), "CLOSED")
+                    test.assert_eq(grpccall.half_closed_local(s2.call), true)
+                    test.assert_eq(grpccall.half_closed_remote(s2.call), true)
+                Err(e) => test.fail(e.message())
+        Err(e) => test.fail(e.message())
+
+@test
+fn test_trailers_leave_a_call_closed_with_the_status_kept()
+    let c = after_trailers(a_client_call(), "0")
+    test.assert_eq(grpccall.state_name(grpccall.state_of(c)), "CLOSED")
+    test.assert_eq(grpccall.half_closed_local(c), true)
+    test.assert_eq(grpccall.half_closed_remote(c), true)
+    match grpccall.trailers_of(c)
+        Some(t) => test.assert_eq(grpcstatus.is_ok(t), true)
+        None    => test.fail("a closed call has its status")
+
+@test
+fn test_a_message_where_the_protocol_does_not_allow_one_is_out_of_order()
+    // Before the headers, where there is no call to attach it to yet.
+    match grpccall.on_data(a_client_call(), no_chunk(), false)
+        Ok(_)  => test.fail("a message before the headers has no meaning")
+        Err(e) =>
+            match e
+                GrpcMessageOutOfOrder(at) => test.assert_eq(at, 0)
+                _                         => test.fail("expected GrpcMessageOutOfOrder")
+    // And after the trailers, where the call is already answered.
+    match grpccall.on_data(after_trailers(a_client_call(), "0"), no_chunk(), true)
+        Ok(_)  => test.fail("the call is over")
+        Err(e) =>
+            match e
+                GrpcMessageOutOfOrder(_) => test.assert_eq(1, 1)
+                _                        => test.fail("expected GrpcMessageOutOfOrder")
+
+@test
+fn test_each_role_refuses_the_other_sides_start_and_its_own_second_one()
+    match grpccall.start_request(a_server_call(), "acme.example", "https",
+                                 grpcmeta.empty(), None)
+        Ok(_)  => test.fail("a server does not start a request")
+        Err(e) => assert_wrong_state(e, "IDLE")
+    match grpccall.start_response(a_client_call(), grpcmeta.empty())
+        Ok(_)  => test.fail("a client does not start a response")
+        Err(e) => assert_wrong_state(e, "IDLE")
+    // A response head goes out once: a server that sent two would
+    // leave the client holding a head it has already read.
+    match grpccall.start_response(started_server(), grpcmeta.empty())
+        Ok(_)  => test.fail("the response head has gone out")
+        Err(e) => assert_wrong_state(e, "OPEN")
+    match grpccall.finish_response(a_client_call(), grpcstatus.ok_trailers(),
+                                   grpcmeta.empty())
+        Ok(_)  => test.fail("the trailers are the server's to send")
+        Err(e) => assert_wrong_state(e, "IDLE")
+    match grpccall.finish_response(a_server_call(), grpcstatus.ok_trailers(),
+                                   grpcmeta.empty())
+        Ok(_)  => test.fail("there is no response to finish")
+        Err(e) => assert_wrong_state(e, "IDLE")
+    match grpccall.trailers_only(a_client_call(), grpcstatus.ok_trailers(),
+                                 grpcmeta.empty())
+        Ok(_)  => test.fail("a client does not send trailers")
+        Err(e) => assert_wrong_state(e, "IDLE")
+    match grpccall.trailers_only(started_server(), grpcstatus.ok_trailers(),
+                                 grpcmeta.empty())
+        Ok(_)  => test.fail("the response head is already out")
+        Err(e) => assert_wrong_state(e, "OPEN")
+    match grpccall.half_close(a_server_call())
+        Ok(_)  => test.fail("a server does not half-close")
+        Err(e) => assert_wrong_state(e, "IDLE")
+    match grpccall.half_close(a_client_call())
+        Ok(_)  => test.fail("there is no request to end")
+        Err(e) => assert_wrong_state(e, "IDLE")
+    match grpccall.half_close(started_client())
+        Ok(s)  =>
+            match grpccall.half_close(s.call)
+                Ok(_)  => test.fail("a client half-closes once")
+                Err(e) => assert_wrong_state(e, "HALF_CLOSED_LOCAL")
+        Err(e) => test.fail(e.message())
+
+@test
+fn test_a_message_send_respects_the_shape_and_the_state()
+    let body = bytes.from_hex("089601") ?? bytes.zeros(0)
+    // A client may send while the request is open...
+    match grpccall.send_message(started_client(), body, false)
+        Ok(s)  =>
+            test.assert_eq(grpccall.sent_count(s.call), 1)
+            match s.actions[0]
+                GrpcSendData(data, end_stream) =>
+                    test.assert_eq(bytes.to_hex(data), "0000000003089601")
+                    test.assert_eq(end_stream, false)
+                _                              => test.fail("expected GrpcSendData")
+        Err(e) => test.fail(e.message())
+    // ...and a second message on a unary method is the caller's own
+    // mistake, refused before anything is written.
+    match grpccall.send_message(started_client(), body, false)
+        Ok(s1) =>
+            match grpccall.send_message(s1.call, body, false)
+                Ok(_)  => test.fail("Get is unary and takes one request")
+                Err(e) => assert_wrong_state(e, "HEADERS_SENT")
+        Err(e) => test.fail(e.message())
+    // A message before the request head, and one on a half-closed call.
+    match grpccall.send_message(a_client_call(), body, false)
+        Ok(_)  => test.fail("a message with no headers has nowhere to go")
+        Err(e) => assert_wrong_state(e, "IDLE")
+    match grpccall.send_message(open_client(), body, false)
+        Ok(s1) =>
+            match grpccall.send_message(s1.call, body, false)
+                Ok(_)  => test.fail("Get is unary and takes one request")
+                Err(e) => assert_wrong_state(e, "OPEN")
+        Err(e) => test.fail(e.message())
+    // A streaming direction has no count a peer can reach.
+    let streaming = grpccall.call(GrpcServerSide, method_with(PbServerStream),
+        grpcframe.default_limits())
+    match grpccall.start_response(streaming, grpcmeta.empty())
+        Ok(s)  =>
+            match grpccall.send_message(s.call, body, false)
+                Ok(s2) =>
+                    match grpccall.send_message(s2.call, body, false)
+                        Ok(s3) => test.assert_eq(grpccall.sent_count(s3.call), 2)
+                        Err(e) => test.fail(e.message())
+                Err(e) => test.fail(e.message())
+        Err(e) => test.fail(e.message())
+
+@test
+fn test_a_header_set_the_protocol_does_not_allow_is_refused_entry_by_entry()
+    // An upper-case name, with the content type right so that the name
+    // is what is being refused.
+    let bad = md_two("content-type", "application/grpc+proto", "X-Trace-Id", "abc")
+    match grpccall.on_headers(a_client_call(), bad)
+        Ok(_)  => test.fail("header names are lower case")
+        Err(e) =>
+            match e
+                GrpcBadMetadataName(name, at) =>
+                    test.assert_eq(name, "X-Trace-Id")
+                    test.assert_eq(at, 1)
+                _                             => test.fail("expected GrpcBadMetadataName")
+    // A `:` pseudo-header is the host's, and is not a mistake.
+    let head = md_two(":status", "200", "content-type", "application/grpc")
+    match grpccall.on_headers(a_server_call(), head)
+        Ok(s)  => test.assert_eq(list.len(s.events), 1)
+        Err(e) => test.fail(e.message())
+    // A content type a proxy rewrote is read before anything else.
+    match grpccall.on_headers(a_client_call(), md_one("content-type", "text/html"))
+        Ok(_)  => test.fail("text/html is not gRPC")
+        Err(e) =>
+            match e
+                GrpcBadContentType(value) => test.assert_eq(value, "text/html")
+                _                         => test.fail("expected GrpcBadContentType")
+
+@test
+fn test_a_server_reads_the_deadline_and_refuses_one_it_cannot_parse()
+    // The server is the party that has to honour the deadline, so it is
+    // the party that reads it; a client wrote its own and does not need
+    // it back.
+    let bad = md_two("content-type", "application/grpc", "grpc-timeout", "1Q")
+    match grpccall.on_headers(a_server_call(), bad)
+        Ok(_)  => test.fail("1Q is not a unit")
+        Err(e) =>
+            match e
+                GrpcBadTimeout(value) => test.assert_eq(value, "1Q")
+                _                     => test.fail("expected GrpcBadTimeout")
+    let good = md_two("content-type", "application/grpc", "grpc-timeout", "100m")
+    match grpccall.on_headers(a_server_call(), good)
+        Ok(_)  => test.assert_eq(1, 1)
+        Err(e) => test.fail(e.message())
+
+@test
+fn test_a_trailers_only_response_ends_the_call_where_it_stands()
+    // The one ambiguity in the protocol: the status in the head IS the
+    // end of the call, and a client that read it as the response head
+    // would wait for a body that is never coming.
+    let head = md_two("content-type", "application/grpc+proto", "grpc-status", "12")
+    test.assert_eq(grpccall.is_trailers_only(head), true)
+    match grpccall.on_headers(a_client_call(), head)
+        Ok(s)  =>
+            test.assert_eq(grpccall.state_name(grpccall.state_of(s.call)), "CLOSED")
+            test.assert_eq(list.len(s.events), 2)
+            match s.events[0]
+                GrpcTrailersIn(t) =>
+                    test.assert_eq(grpcstatus.status_name(t.status), "UNIMPLEMENTED")
+                _                 => test.fail("expected GrpcTrailersIn")
+            match s.events[1]
+                GrpcCallDone(t) => test.assert_eq(grpcstatus.is_ok(t), false)
+                _               => test.fail("expected GrpcCallDone")
+        Err(e) => test.fail(e.message())
+
+@test
+fn test_the_details_pair_travels_base64_and_a_value_that_is_not_is_a_refusal()
+    // `grpc-status-details-bin` is a `-bin` name, so the base64 is the
+    // header's business and the decoding is this package's.
+    let t = GrpcTrailers { status: GrpcInvalidArgument, message: "",
+        details: Some(some_bytes()) }
+    match grpccall.trailer_headers(t, grpcmeta.empty())
+        Ok(md) =>
+            let encoded = value_of(md, "grpc-status-details-bin")
+            test.assert_eq(str.len(encoded) > 0, true)
+            match grpccall.trailers_of_headers(md)
+                Ok(back) =>
+                    match back.details
+                        Some(b) => test.assert_eq(bytes.to_hex(b), "08011200")
+                        None    => test.fail("the details came back")
+                    test.assert_eq(grpcstatus.status_name(back.status), "INVALID_ARGUMENT")
+                Err(e)   => test.fail(e.message())
+        Err(e) => test.fail(e.message())
+    let bad = md_two("grpc-status", "3", "grpc-status-details-bin", "not base64!!")
+    match grpccall.trailers_of_headers(bad)
+        Ok(_)  => test.fail("that is not base64")
+        Err(e) =>
+            match e
+                GrpcBadBinaryMetadata(name) =>
+                    test.assert_eq(name, "grpc-status-details-bin")
+                _                           => test.fail("expected GrpcBadBinaryMetadata")
+
+@test
+fn test_a_call_the_peer_reset_refuses_to_finish()
+    // A reset ends the call, and there is no stream left to write the
+    // trailers to, so the refusal quotes the state the call is in.
+    let c = grpccall.on_reset(started_server(), 8).call
+    test.assert_eq(grpccall.state_name(grpccall.state_of(c)), "ABORTED")
+    match grpccall.finish_response(c, grpcstatus.ok_trailers(), grpcmeta.empty())
+        Ok(_)  => test.fail("a reset call cannot answer")
+        Err(e) => assert_wrong_state(e, "ABORTED")
+
+// ── a server answering while the request is still arriving ──────────
+
+// The request head a client sends, as far as a server reads it: the
+// content type.
+fn request_head() -> GrpcMetadata
+    md_one("content-type", "application/grpc+proto")
+
+// A server call that has read the request head and has not answered.
+fn heard_server(m: GrpcMethodDesc) -> GrpcCall
+    let c = grpccall.call(GrpcServerSide, m, grpcframe.default_limits())
+    match grpccall.on_headers(c, request_head())
+        Ok(s)  => s.call
+        Err(_) => c
+
+fn state_text(c: GrpcCall) -> Str
+    grpccall.state_name(grpccall.state_of(c))
+
+@test
+fn test_a_server_answers_as_soon_as_the_request_head_has_arrived()
+    let body = bytes.from_hex("089601") ?? bytes.zeros(0)
+
+    test.case("the request head leaves the response head still to send")
+    let heard = heard_server(method_with(PbBidiStream))
+    test.assert_eq(state_text(heard), "HEADERS_SENT")
+    test.assert(not grpccall.response_started(heard))
+
+    test.case("and the response head goes out while the client is still sending")
+    match grpccall.start_response(heard, grpcmeta.empty())
+        Err(e) => test.fail(e.message())
+        Ok(s)  =>
+            test.assert_eq(state_text(s.call), "OPEN")
+            test.assert(grpccall.response_started(s.call))
+            match grpccall.send_message(s.call, body, false)
+                Err(e) => test.fail(e.message())
+                Ok(s2) =>
+                    test.assert_eq(grpccall.sent_count(s2.call), 1)
+                    match grpccall.finish_response(s2.call, grpcstatus.ok_trailers(),
+                                                   grpcmeta.empty())
+                        Ok(s3) => test.assert_eq(state_text(s3.call), "CLOSED")
+                        Err(e) => test.fail(e.message())
+
+    test.case("a refusal goes out as trailers alone the moment the path is read")
+    match grpccall.trailers_only(heard_server(a_unary_method()),
+                                 grpcstatus.trailers(GrpcUnimplemented, ""), grpcmeta.empty())
+        Ok(s)  => test.assert_eq(state_text(s.call), "CLOSED")
+        Err(e) => test.fail(e.message())
+
+    test.case("before the head, neither a message nor a trailers frame goes out")
+    match grpccall.send_message(heard_server(a_unary_method()), body, false)
+        Ok(_)  => test.fail("a response message before the response head")
+        Err(e) => assert_wrong_state(e, "HEADERS_SENT")
+    match grpccall.finish_response(heard_server(a_unary_method()), grpcstatus.ok_trailers(),
+                                   grpcmeta.empty())
+        Ok(_)  => test.fail("a trailers frame with no response head before it")
+        Err(e) => assert_wrong_state(e, "HEADERS_SENT")
+
+@test
+fn test_a_server_whose_client_has_finished_answers_once_and_stays_half_closed()
+    let body = bytes.from_hex("089601") ?? bytes.zeros(0)
+    let heard = heard_server(a_unary_method())
+    match grpccall.on_data(heard, bytes.to_byte_list(bytes.from_hex("0000000003089601") ?? bytes.zeros(0)), true)
+        Err(e) => test.fail(e.message())
+        Ok(s)  =>
+            test.case("the client's half-close leaves the head still to send")
+            test.assert_eq(state_text(s.call), "HALF_CLOSED_REMOTE")
+            test.assert(not grpccall.response_started(s.call))
+            match grpccall.send_message(s.call, body, false)
+                Ok(_)  => test.fail("a response message before the response head")
+                Err(e) => assert_wrong_state(e, "HALF_CLOSED_REMOTE")
+
+            test.case("the head goes out and the call stays half-closed")
+            match grpccall.start_response(s.call, grpcmeta.empty())
+                Err(e) => test.fail(e.message())
+                Ok(s2) =>
+                    test.assert_eq(state_text(s2.call), "HALF_CLOSED_REMOTE")
+                    test.assert(grpccall.response_started(s2.call))
+
+                    test.case("and a second head is refused")
+                    match grpccall.start_response(s2.call, grpcmeta.empty())
+                        Ok(_)  => test.fail("the response head has gone out")
+                        Err(e) => assert_wrong_state(e, "HALF_CLOSED_REMOTE")
+                    match grpccall.trailers_only(s2.call, grpcstatus.ok_trailers(), grpcmeta.empty())
+                        Ok(_)  => test.fail("the response head has gone out")
+                        Err(e) => assert_wrong_state(e, "HALF_CLOSED_REMOTE")
+
+                    test.case("while the answer and its trailers go out")
+                    match grpccall.send_message(s2.call, body, false)
+                        Err(e) => test.fail(e.message())
+                        Ok(s3) =>
+                            match grpccall.finish_response(s3.call, grpcstatus.ok_trailers(),
+                                                           grpcmeta.empty())
+                                Ok(s4) => test.assert_eq(state_text(s4.call), "CLOSED")
+                                Err(e) => test.fail(e.message())

@@ -1,9 +1,6 @@
 // grpcmeta — the headers a call carries, the content type that names
 // the protocol, and the deadline that travels with every request.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // METADATA IS HTTP/2 HEADERS, WITH THREE EXTRA RULES.  Names are lower
 // case — HTTP/2 requires it, and a name with a capital in it is a name
 // the far end will not find.  Names beginning `grpc-` are the
@@ -31,6 +28,7 @@
 // party that knows what time it is.
 
 use std.bytes
+use grpcerr
 
 // One header of one call.
 pub struct GrpcMetaEntry
@@ -63,23 +61,43 @@ pub struct GrpcMetadata
 //     println("${grpcmeta.count(grpcmeta.empty())}")   // 0
 // ```
 pub fn empty() -> GrpcMetadata []
-    todo("grpcmeta.empty")
+    GrpcMetadata { entries: [] }
 
 // Metadata built from a list of entries.
 pub fn metadata(entries: [GrpcMetaEntry]) -> GrpcMetadata []
-    todo("grpcmeta.metadata")
+    GrpcMetadata { entries: entries }
 
 // The first value under this name, or `None`.
 pub fn get(md: GrpcMetadata, name: Str) -> ?Str []
-    todo("grpcmeta.get")
+    let es = md.entries
+    var found = false
+    var answer = ""
+    for i in 0..list.len(es)
+        if not found and es[i].name == name
+            answer = es[i].value
+            found = true
+    if found
+        Some(answer)
+    else
+        None
 
 // Every value under this name, in the order they arrived.
 pub fn get_all(md: GrpcMetadata, name: Str) -> [Str] []
-    todo("grpcmeta.get_all")
+    let es = md.entries
+    var out: [Str] = []
+    for i in 0..list.len(es)
+        if es[i].name == name
+            list.push(out, es[i].value)
+    out
 
 // Whether anything is set under this name.
 pub fn has(md: GrpcMetadata, name: Str) -> Bool []
-    todo("grpcmeta.has")
+    let es = md.entries
+    var found = false
+    for i in 0..list.len(es)
+        if es[i].name == name
+            found = true
+    found
 
 // Replace every value under this name with one.
 //
@@ -88,28 +106,86 @@ pub fn has(md: GrpcMetadata, name: Str) -> Bool []
 // not allow.  Refused rather than corrected: a name silently
 // lower-cased is a name the caller will search for and not find.
 pub fn set(md: GrpcMetadata, name: Str, value: Str) -> Result<GrpcMetadata, GrpcEncodeError> []
-    todo("grpcmeta.set")
+    if is_reserved_name(name)
+        Err(GrpcReservedMetadataName(name: name))
+    else if not name_chars_ok(name)
+        Err(GrpcInvalidMetadataName(name: name))
+    else if not is_binary_name(name) and not is_valid_text_value(value)
+        Err(GrpcMetadataValueNotAllowed(name: name))
+    else
+        // The first occurrence keeps its place in the order and the
+        // rest go, so a replacement does not move the name to the end.
+        let es = md.entries
+        let binary = is_binary_name(name)
+        var out: [GrpcMetaEntry] = []
+        var placed = false
+        for i in 0..list.len(es)
+            if es[i].name == name
+                if not placed
+                    list.push(out, GrpcMetaEntry { name: name, value: value,
+                        is_binary: binary })
+                    placed = true
+            else
+                list.push(out, es[i])
+        if not placed
+            list.push(out, GrpcMetaEntry { name: name, value: value,
+                is_binary: binary })
+        Ok(GrpcMetadata { entries: out })
 
 // Add a value under this name, keeping what was there.
 //
 // What a repeated header is: `authorization` once, `x-trace-tag` five
 // times.
 pub fn append(md: GrpcMetadata, name: Str, value: Str) -> Result<GrpcMetadata, GrpcEncodeError> []
-    todo("grpcmeta.append")
+    // The reservation rule is `set`'s and not this one's: the protocol's
+    // own names have to be written from somewhere, and a trailer set is
+    // built with this call.
+    if not name_chars_ok(name)
+        Err(GrpcInvalidMetadataName(name: name))
+    else if not is_binary_name(name) and not is_valid_text_value(value)
+        Err(GrpcMetadataValueNotAllowed(name: name))
+    else
+        let es = md.entries
+        var out: [GrpcMetaEntry] = []
+        for i in 0..list.len(es)
+            list.push(out, es[i])
+        list.push(out, GrpcMetaEntry { name: name, value: value,
+            is_binary: is_binary_name(name) })
+        Ok(GrpcMetadata { entries: out })
 
 // Drop every value under this name.
 pub fn remove(md: GrpcMetadata, name: Str) -> GrpcMetadata []
-    todo("grpcmeta.remove")
+    let es = md.entries
+    var out: [GrpcMetaEntry] = []
+    for i in 0..list.len(es)
+        if es[i].name != name
+            list.push(out, es[i])
+    GrpcMetadata { entries: out }
 
 // Every entry, in order.
 pub fn entries_of(md: GrpcMetadata) -> [GrpcMetaEntry] []
-    todo("grpcmeta.entries_of")
+    md.entries[:]
 
 // How many entries there are, repeated names counted once each time.
 pub fn count(md: GrpcMetadata) -> Int []
-    todo("grpcmeta.count")
+    list.len(md.entries)
 
 // ── the three name rules ────────────────────────────────────────────
+
+// The characters an HTTP/2 header name may hold in this protocol:
+// lower-case letters, digits, `-`, `_` and `.`, and at least one of
+// them.  The two reservations are a separate rule, because a name the
+// protocol owns is still spelled legally.
+fn name_chars_ok(name: Str) -> Bool
+    var ok = str.len(name) > 0
+    for i in 0..str.len(name)
+        let b = str.byte_at(name, i) ?? 0
+        let lower = b >= 'a' and b <= 'z'
+        let digit = b >= '0' and b <= '9'
+        let mark = b == '-' or b == '_' or b == '.'
+        if not lower and not digit and not mark
+            ok = false
+    ok
 
 // Whether a name is one an application may use.
 //
@@ -127,12 +203,12 @@ pub fn count(md: GrpcMetadata) -> Int []
 //     println("${a} ${b}")   // true false
 // ```
 pub fn is_valid_name(name: Str) -> Bool []
-    todo("grpcmeta.is_valid_name")
+    name_chars_ok(name) and not is_reserved_name(name)
 
 // Whether a name belongs to the protocol rather than to an
 // application: it begins `grpc-`, or `:`.
 pub fn is_reserved_name(name: Str) -> Bool []
-    todo("grpcmeta.is_reserved_name")
+    str.starts_with(name, "grpc-") or str.starts_with(name, ":")
 
 // Whether a name ends `-bin`, and so carries bytes.
 //
@@ -148,19 +224,24 @@ pub fn is_reserved_name(name: Str) -> Bool []
 //     println("${b}")   // true
 // ```
 pub fn is_binary_name(name: Str) -> Bool []
-    todo("grpcmeta.is_binary_name")
+    str.ends_with(name, "-bin")
 
 // Whether a value may travel under a text name: printable ASCII,
 // `0x20 ..= 0x7e`, and nothing else.
 pub fn is_valid_text_value(value: Str) -> Bool []
-    todo("grpcmeta.is_valid_text_value")
+    var ok = true
+    for i in 0..str.len(value)
+        let b = str.byte_at(value, i) ?? 0
+        if b < ' ' or b > '~'
+            ok = false
+    ok
 
 // ── the content type ────────────────────────────────────────────────
 
 // The content type every gRPC request and response carries:
 // `"application/grpc"`.
 pub fn content_type() -> Str []
-    todo("grpcmeta.content_type")
+    "application/grpc"
 
 // The content type for a named message encoding:
 // `content_type_for("proto")` is `"application/grpc+proto"`.
@@ -169,7 +250,15 @@ pub fn content_type() -> Str []
 // the usual answer — `+json` is a real deployment, and a service that
 // speaks both reads this to find out which it was sent.
 pub fn content_type_for(subtype: Str) -> Str []
-    todo("grpcmeta.content_type_for")
+    content_type() + "+" + subtype
+
+// The media type with its parameters removed: what is before the first
+// `;`, trimmed, because `application/grpc; charset=utf-8` names the
+// same type as `application/grpc`.
+fn media_type(value: Str) -> Str
+    match str.index(value, ";")
+        Some(at) => str.trim(str.slice(value, 0, at))
+        None     => str.trim(value)
 
 // Whether a `content-type` value is gRPC's.
 //
@@ -179,7 +268,14 @@ pub fn content_type_for(subtype: Str) -> Str []
 // one, because it is what a proxy that rewrote the header looks like
 // from here.
 pub fn is_grpc_content_type(value: Str) -> Bool []
-    todo("grpcmeta.is_grpc_content_type")
+    let base = media_type(value)
+    let prefix = content_type() + "+"
+    if base == content_type()
+        true
+    else
+        // A `+` with nothing after it names no encoding, which is
+        // why the length is part of the test and not just the prefix.
+        str.starts_with(base, prefix) and str.len(base) > str.len(prefix)
 
 // The message encoding a content type names: `"proto"` for
 // `application/grpc+proto`, and `"proto"` for bare `application/grpc`
@@ -192,7 +288,12 @@ pub fn is_grpc_content_type(value: Str) -> Bool []
 //     println(grpcmeta.message_subtype("application/grpc"))   // proto
 // ```
 pub fn message_subtype(value: Str) -> Str []
-    todo("grpcmeta.message_subtype")
+    let base = media_type(value)
+    let prefix = content_type() + "+"
+    if str.starts_with(base, prefix)
+        str.slice(base, str.len(prefix), str.len(base))
+    else
+        "proto"
 
 // The header name the message encoding travels under:
 // `"grpc-encoding"`.
@@ -201,12 +302,12 @@ pub fn message_subtype(value: Str) -> Str []
 // frame's compressed flag refers to.  This package does not compress;
 // the name is here so the host can find what it must.
 pub fn encoding_header() -> Str []
-    todo("grpcmeta.encoding_header")
+    "grpc-encoding"
 
 // The header name the acceptable encodings travel under:
 // `"grpc-accept-encoding"`.
 pub fn accept_encoding_header() -> Str []
-    todo("grpcmeta.accept_encoding_header")
+    "grpc-accept-encoding"
 
 // ── the deadline ────────────────────────────────────────────────────
 
@@ -251,15 +352,34 @@ pub struct GrpcDeadline
 //     println("${a} ${b}")   // M m
 // ```
 pub fn unit_char(u: GrpcTimeoutUnit) -> Str []
-    todo("grpcmeta.unit_char")
+    match u
+        GrpcHours        => "H"
+        GrpcMinutes      => "M"
+        GrpcSeconds      => "S"
+        GrpcMilliseconds => "m"
+        GrpcMicroseconds => "u"
+        GrpcNanoseconds  => "n"
 
 // The unit a character spells, or `None`.
 pub fn unit_of_char(c: Str) -> ?GrpcTimeoutUnit []
-    todo("grpcmeta.unit_of_char")
+    match c
+        "H" => Some(GrpcHours)
+        "M" => Some(GrpcMinutes)
+        "S" => Some(GrpcSeconds)
+        "m" => Some(GrpcMilliseconds)
+        "u" => Some(GrpcMicroseconds)
+        "n" => Some(GrpcNanoseconds)
+        _   => None
 
 // How many nanoseconds one of this unit is.
 pub fn unit_nanos(u: GrpcTimeoutUnit) -> Int []
-    todo("grpcmeta.unit_nanos")
+    match u
+        GrpcHours        => 3600000000000
+        GrpcMinutes      => 60000000000
+        GrpcSeconds      => 1000000000
+        GrpcMilliseconds => 1000000
+        GrpcMicroseconds => 1000
+        GrpcNanoseconds  => 1
 
 // The most digits a `grpc-timeout` value may have: 8.
 //
@@ -267,7 +387,7 @@ pub fn unit_nanos(u: GrpcTimeoutUnit) -> Int []
 // exist: eight digits of nanoseconds is a tenth of a second, and eight
 // digits of hours is eleven thousand years.
 pub fn max_timeout_digits() -> Int []
-    todo("grpcmeta.max_timeout_digits")
+    8
 
 // The deadline as a header value: the digits, then the unit character.
 //
@@ -279,18 +399,53 @@ pub fn max_timeout_digits() -> Int []
 //     // 100m
 // ```
 pub fn deadline_text(d: GrpcDeadline) -> Str []
-    todo("grpcmeta.deadline_text")
+    str.from_int(d.value) + unit_char(d.unit)
+
+// Whether every byte is a decimal digit and there is at least one.
+//
+// The grammar is digits and a unit, so a sign or a space is not a
+// number this reader is willing to guess at: `str.to_int` would take
+// `+5` and a caller would never learn that the peer wrote it.
+fn all_digits(text: Str) -> Bool
+    var ok = str.len(text) > 0
+    for i in 0..str.len(text)
+        let b = str.byte_at(text, i) ?? 0
+        if b < '0' or b > '9'
+            ok = false
+    ok
 
 // The deadline a header value names.
 //
 // `GrpcBadTimeout` for anything that is not up to eight digits followed
 // by one of the six unit characters.
 pub fn deadline_of_text(value: Str) -> Result<GrpcDeadline, GrpcDecodeError> []
-    todo("grpcmeta.deadline_of_text")
+    let n = str.len(value)
+    var bad = n < 2 or n > max_timeout_digits() + 1
+    var unit = GrpcNanoseconds
+    var count = 0
+    if not bad
+        match unit_of_char(str.slice(value, n - 1, n))
+            Some(u) =>
+                unit = u
+            None    =>
+                bad = true
+        let digits = str.slice(value, 0, n - 1)
+        if all_digits(digits)
+            count = str.to_int(digits) ?? 0
+        else
+            bad = true
+    if bad
+        Err(GrpcBadTimeout(value: value))
+    else
+        Ok(GrpcDeadline { value: count, unit: unit })
 
 // How many nanoseconds this deadline is.
 pub fn deadline_nanos(d: GrpcDeadline) -> Int []
-    todo("grpcmeta.deadline_nanos")
+    let per = unit_nanos(d.unit)
+    if d.value > 9223372036854775807 / per
+        9223372036854775807
+    else
+        d.value * per
 
 // The shortest deadline that spells `nanos` exactly in eight digits or
 // fewer.
@@ -310,7 +465,26 @@ pub fn deadline_nanos(d: GrpcDeadline) -> Int []
 //         Err(e) => println(e.message())
 // ```
 pub fn deadline_of_nanos(nanos: Int) -> Result<GrpcDeadline, GrpcEncodeError> []
-    todo("grpcmeta.deadline_of_nanos")
+    var unit = GrpcNanoseconds
+    var value = nanos
+    var found = false
+    if nanos < 0
+        Err(GrpcTimeoutTooLong(nanos: nanos))
+    else
+        // Largest unit first, so the answer is the shortest text that
+        // spells the duration exactly.  The digits bound is what stops
+        // 4,000,000,000 nanoseconds from being written as itself.
+        for u in [GrpcHours, GrpcMinutes, GrpcSeconds, GrpcMilliseconds,
+                  GrpcMicroseconds, GrpcNanoseconds]
+            let step = unit_nanos(u)
+            if not found and nanos % step == 0 and nanos / step <= 99999999
+                unit = u
+                value = nanos / step
+                found = true
+        if found
+            Ok(GrpcDeadline { value: value, unit: unit })
+        else
+            Err(GrpcTimeoutTooLong(nanos: nanos))
 
 // What is left of a deadline after `elapsed_nanos`, as nanoseconds, or
 // 0 when it has passed.
@@ -321,8 +495,12 @@ pub fn deadline_of_nanos(nanos: Int) -> Result<GrpcDeadline, GrpcEncodeError> []
 // five.  The elapsed time arrives as a parameter because a `core`
 // package has no clock.
 pub fn remaining(d: GrpcDeadline, elapsed_nanos: Int) -> Int []
-    todo("grpcmeta.remaining")
+    let left = deadline_nanos(d) - elapsed_nanos
+    if left > 0
+        left
+    else
+        0
 
 // The header name the deadline travels under: `"grpc-timeout"`.
 pub fn timeout_header() -> Str []
-    todo("grpcmeta.timeout_header")
+    "grpc-timeout"

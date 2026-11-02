@@ -1,9 +1,6 @@
 // grpcstatus — the seventeen codes, and the two trailers that carry
 // one.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // EVERY gRPC CALL ENDS WITH A STATUS, and it arrives in the TRAILERS
 // rather than in the response head.  That is the single fact that makes
 // gRPC need HTTP/2: a server that has streamed nine of ten responses
@@ -23,6 +20,8 @@
 // printable ASCII; the specification percent-encodes everything else,
 // including the `%` itself.  A client that printed the raw header value
 // would show `caf%C3%A9` for a message a server wrote as `café`.
+
+use grpcerr
 
 // The seventeen codes, in their own numeric order.
 //
@@ -90,7 +89,24 @@ pub enum GrpcStatus
 //     println("${grpcstatus.status_code(GrpcNotFound)}")   // 5
 // ```
 pub fn status_code(s: GrpcStatus) -> Int []
-    todo("grpcstatus.status_code")
+    match s
+        GrpcOk                 => 0
+        GrpcCancelled          => 1
+        GrpcUnknown            => 2
+        GrpcInvalidArgument    => 3
+        GrpcDeadlineExceeded   => 4
+        GrpcNotFound           => 5
+        GrpcAlreadyExists      => 6
+        GrpcPermissionDenied   => 7
+        GrpcResourceExhausted  => 8
+        GrpcFailedPrecondition => 9
+        GrpcAborted            => 10
+        GrpcOutOfRange         => 11
+        GrpcUnimplemented      => 12
+        GrpcInternal           => 13
+        GrpcUnavailable        => 14
+        GrpcDataLoss           => 15
+        GrpcUnauthenticated    => 16
 
 // The status a number names, or `None` for anything outside
 // `0 ..= 16`.
@@ -99,7 +115,25 @@ pub fn status_code(s: GrpcStatus) -> Int []
 // read is a protocol fault the caller should hear about, and folding it
 // onto code 2 would hide a peer that is speaking a later version.
 pub fn status_of_code(code: Int) -> ?GrpcStatus []
-    todo("grpcstatus.status_of_code")
+    match code
+        0  => Some(GrpcOk)
+        1  => Some(GrpcCancelled)
+        2  => Some(GrpcUnknown)
+        3  => Some(GrpcInvalidArgument)
+        4  => Some(GrpcDeadlineExceeded)
+        5  => Some(GrpcNotFound)
+        6  => Some(GrpcAlreadyExists)
+        7  => Some(GrpcPermissionDenied)
+        8  => Some(GrpcResourceExhausted)
+        9  => Some(GrpcFailedPrecondition)
+        10 => Some(GrpcAborted)
+        11 => Some(GrpcOutOfRange)
+        12 => Some(GrpcUnimplemented)
+        13 => Some(GrpcInternal)
+        14 => Some(GrpcUnavailable)
+        15 => Some(GrpcDataLoss)
+        16 => Some(GrpcUnauthenticated)
+        _  => None
 
 // The name the specification gives this status: `"NOT_FOUND"`,
 // `"OK"`, `"DEADLINE_EXCEEDED"`.
@@ -116,14 +150,49 @@ pub fn status_of_code(code: Int) -> ?GrpcStatus []
 //     // FAILED_PRECONDITION
 // ```
 pub fn status_name(s: GrpcStatus) -> Str []
-    todo("grpcstatus.status_name")
+    match s
+        GrpcOk                 => "OK"
+        GrpcCancelled          => "CANCELLED"
+        GrpcUnknown            => "UNKNOWN"
+        GrpcInvalidArgument    => "INVALID_ARGUMENT"
+        GrpcDeadlineExceeded   => "DEADLINE_EXCEEDED"
+        GrpcNotFound           => "NOT_FOUND"
+        GrpcAlreadyExists      => "ALREADY_EXISTS"
+        GrpcPermissionDenied   => "PERMISSION_DENIED"
+        GrpcResourceExhausted  => "RESOURCE_EXHAUSTED"
+        GrpcFailedPrecondition => "FAILED_PRECONDITION"
+        GrpcAborted            => "ABORTED"
+        GrpcOutOfRange         => "OUT_OF_RANGE"
+        GrpcUnimplemented      => "UNIMPLEMENTED"
+        GrpcInternal           => "INTERNAL"
+        GrpcUnavailable        => "UNAVAILABLE"
+        GrpcDataLoss           => "DATA_LOSS"
+        GrpcUnauthenticated    => "UNAUTHENTICATED"
 
 // The status a name spells, or `None`.
 //
 // For a configuration file that names a retryable set, and for a test
 // fixture.
 pub fn status_of_name(name: Str) -> ?GrpcStatus []
-    todo("grpcstatus.status_of_name")
+    match name
+        "OK"                  => Some(GrpcOk)
+        "CANCELLED"           => Some(GrpcCancelled)
+        "UNKNOWN"             => Some(GrpcUnknown)
+        "INVALID_ARGUMENT"    => Some(GrpcInvalidArgument)
+        "DEADLINE_EXCEEDED"   => Some(GrpcDeadlineExceeded)
+        "NOT_FOUND"           => Some(GrpcNotFound)
+        "ALREADY_EXISTS"      => Some(GrpcAlreadyExists)
+        "PERMISSION_DENIED"   => Some(GrpcPermissionDenied)
+        "RESOURCE_EXHAUSTED"  => Some(GrpcResourceExhausted)
+        "FAILED_PRECONDITION" => Some(GrpcFailedPrecondition)
+        "ABORTED"             => Some(GrpcAborted)
+        "OUT_OF_RANGE"        => Some(GrpcOutOfRange)
+        "UNIMPLEMENTED"       => Some(GrpcUnimplemented)
+        "INTERNAL"            => Some(GrpcInternal)
+        "UNAVAILABLE"         => Some(GrpcUnavailable)
+        "DATA_LOSS"           => Some(GrpcDataLoss)
+        "UNAUTHENTICATED"     => Some(GrpcUnauthenticated)
+        _                     => None
 
 // Whether a generic client may retry a call that ended this way
 // without knowing anything about the method.
@@ -135,7 +204,9 @@ pub fn status_of_name(name: Str) -> ?GrpcStatus []
 // that is idempotent may say otherwise, and that is the caller's
 // knowledge rather than this package's.
 pub fn is_retryable(s: GrpcStatus) -> Bool []
-    todo("grpcstatus.is_retryable")
+    match s
+        GrpcUnavailable => true
+        _               => false
 
 // The status an HTTP response code maps to when a stream ends with an
 // HTTP status and no `grpc-status` at all.
@@ -154,7 +225,16 @@ pub fn is_retryable(s: GrpcStatus) -> Bool []
 //     // UNAVAILABLE
 // ```
 pub fn status_of_http(http_code: Int) -> GrpcStatus []
-    todo("grpcstatus.status_of_http")
+    match http_code
+        400 => GrpcInternal
+        401 => GrpcUnauthenticated
+        403 => GrpcPermissionDenied
+        404 => GrpcUnimplemented
+        429 => GrpcUnavailable
+        502 => GrpcUnavailable
+        503 => GrpcUnavailable
+        504 => GrpcUnavailable
+        _   => GrpcUnknown
 
 // The status an HTTP/2 stream reset maps to.
 //
@@ -163,7 +243,11 @@ pub fn status_of_http(http_code: Int) -> GrpcStatus []
 // CALM` are `UNAVAILABLE` and `RESOURCE_EXHAUSTED`, `CANCEL` is
 // `CANCELLED`, and the rest are `INTERNAL`.
 pub fn status_of_stream_reset(http2_code: Int) -> GrpcStatus []
-    todo("grpcstatus.status_of_stream_reset")
+    match http2_code
+        8  => GrpcCancelled
+        7  => GrpcUnavailable
+        11 => GrpcResourceExhausted
+        _  => GrpcInternal
 
 // The status to answer a decode refusal with, and close the stream.
 //
@@ -175,7 +259,16 @@ pub fn status_of_stream_reset(http2_code: Int) -> GrpcStatus []
 // where the server produced it), a missing `grpc-status` `UNKNOWN`, a
 // stream reset whatever `status_of_stream_reset` says.
 pub fn status_of_decode_error(e: GrpcDecodeError) -> GrpcStatus []
-    todo("grpcstatus.status_of_decode_error")
+    match e
+        GrpcFrameTooLarge(_, _, _)  => GrpcResourceExhausted
+        GrpcBadContentType(_)       => GrpcInvalidArgument
+        GrpcBadMetadataName(_, _)   => GrpcInvalidArgument
+        GrpcBadBinaryMetadata(_)    => GrpcInvalidArgument
+        GrpcBadTimeout(_)           => GrpcInvalidArgument
+        GrpcBadStatus(_)            => GrpcUnknown
+        GrpcNoTrailers(_)           => GrpcUnknown
+        GrpcStreamReset(http2_code) => status_of_stream_reset(http2_code)
+        _                           => GrpcInternal
 
 // ── the trailers ────────────────────────────────────────────────────
 
@@ -206,15 +299,40 @@ pub struct GrpcTrailers
 //     // 5 no such order
 // ```
 pub fn trailers(s: GrpcStatus, message: Str) -> GrpcTrailers []
-    todo("grpcstatus.trailers")
+    GrpcTrailers { status: s, message: message, details: None }
 
 // The trailers a successful call ends with: `OK` and nothing else.
 pub fn ok_trailers() -> GrpcTrailers []
-    todo("grpcstatus.ok_trailers")
+    trailers(GrpcOk, "")
 
 // Whether these trailers say the call succeeded.
 pub fn is_ok(t: GrpcTrailers) -> Bool []
-    todo("grpcstatus.is_ok")
+    status_code(t.status) == 0
+
+// The sixteen hex digits, upper case, which is how the specification
+// spells the escape and how every server writes it.
+fn hex_digits() -> Str
+    "0123456789ABCDEF"
+
+// One byte as the two hex digits `%XX` carries.  Upper case on the way
+// out; `hex_value` accepts either case on the way back in.
+fn hex_pair(b: Int) -> Str
+    let hi = b / 16 % 16
+    let lo = b % 16
+    str.slice(hex_digits(), hi, hi + 1) + str.slice(hex_digits(), lo, lo + 1)
+
+// The value of one hex digit, or -1 for a byte that is not one.  The
+// decoder needs the -1: a `%` that does not start an escape is a
+// literal `%` rather than a fault.
+fn hex_value(b: Int) -> Int
+    if b >= '0' and b <= '9'
+        b - '0'
+    else if b >= 'A' and b <= 'F'
+        b - '7'
+    else if b >= 'a' and b <= 'f'
+        b - 'W'
+    else
+        0 - 1
 
 // Percent-encode a message for the `grpc-message` header.
 //
@@ -231,7 +349,14 @@ pub fn is_ok(t: GrpcTrailers) -> Bool []
 //     println(grpcstatus.encode_message("café"))   // caf%C3%A9
 // ```
 pub fn encode_message(text: Str) -> Str []
-    todo("grpcstatus.encode_message")
+    var parts: [Str] = []
+    for i in 0..str.len(text)
+        let b = str.byte_at(text, i) ?? 0
+        if b >= ' ' and b <= '~' and b != '%'
+            list.push(parts, str.from_byte(b))
+        else
+            list.push(parts, "%" + hex_pair(b))
+    str.join(parts, "")
 
 // Decode a `grpc-message` header value.
 //
@@ -247,20 +372,33 @@ pub fn encode_message(text: Str) -> Str []
 //     println(grpcstatus.decode_message("caf%C3%A9 100%"))   // café 100%
 // ```
 pub fn decode_message(text: Str) -> Str []
-    todo("grpcstatus.decode_message")
+    var parts: [Str] = []
+    let n = str.len(text)
+    var i = 0
+    while i < n
+        let b = str.byte_at(text, i) ?? 0
+        let hi = hex_value(str.byte_at(text, i + 1) ?? 0)
+        let lo = hex_value(str.byte_at(text, i + 2) ?? 0)
+        if b == '%' and i + 2 < n and hi >= 0 and lo >= 0
+            list.push(parts, str.from_byte(hi * 16 + lo))
+            i = i + 3
+        else
+            list.push(parts, str.from_byte(b))
+            i = i + 1
+    str.join(parts, "")
 
 // The header name the status travels under: `"grpc-status"`.
 //
 // Named rather than spelled at each call site, because a typo in a
 // header name is a call that never ends rather than a call that fails.
 pub fn status_header() -> Str []
-    todo("grpcstatus.status_header")
+    "grpc-status"
 
 // The header name the message travels under: `"grpc-message"`.
 pub fn message_header() -> Str []
-    todo("grpcstatus.message_header")
+    "grpc-message"
 
 // The header name the structured details travel under:
 // `"grpc-status-details-bin"`.
 pub fn details_header() -> Str []
-    todo("grpcstatus.details_header")
+    "grpc-status-details-bin"

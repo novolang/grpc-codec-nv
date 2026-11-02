@@ -1,8 +1,5 @@
 // grpcsvc — what a service is, over protobuf-nv's descriptors.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // A gRPC METHOD IS A PATH.  `/package.Service/Method` — the leading
 // slash, the service's fully-qualified name WITHOUT its leading dot,
 // another slash, the method's simple name.  That string is the HTTP/2
@@ -58,6 +55,15 @@ pub struct GrpcPathParts
     service: Str
     method: Str
 
+// The service's name as the path spells it.  A descriptor's own
+// spelling carries a leading dot and the path does not, and dropping it
+// in one place is what keeps a client and a router agreeing.
+fn without_dot(full_name: Str) -> Str
+    if str.starts_with(full_name, ".")
+        str.slice(full_name, 1, str.len(full_name))
+    else
+        full_name
+
 // The `:path` a method is called at.
 //
 // `service_full_name` is the descriptor's spelling, leading dot and
@@ -71,7 +77,7 @@ pub struct GrpcPathParts
 //     println(grpcsvc.path_of(".acme.Orders", "Get"))   // /acme.Orders/Get
 // ```
 pub fn path_of(service_full_name: Str, method_name: Str) -> Str []
-    todo("grpcsvc.path_of")
+    "/" + without_dot(service_full_name) + "/" + method_name
 
 // The service and method a `:path` names, or `None` when the string is
 // not two non-empty segments behind a leading slash.
@@ -90,7 +96,20 @@ pub fn path_of(service_full_name: Str, method_name: Str) -> Str []
 //         None    => println("not a gRPC path")
 // ```
 pub fn parse_path(path: Str) -> ?GrpcPathParts []
-    todo("grpcsvc.parse_path")
+    let n = str.len(path)
+    if not str.starts_with(path, "/")
+        None
+    else
+        match str.index_from(path, "/", 1)
+            None     => None
+            Some(at) =>
+                if at + 1 >= n
+                    None
+                else if str.contains(str.slice(path, at + 1, n), "/")
+                    None
+                else
+                    Some(GrpcPathParts { service: str.slice(path, 1, at),
+                        method: str.slice(path, at + 1, n) })
 
 // The fully-qualified name — leading dot included — for a path's
 // service half.
@@ -98,7 +117,19 @@ pub fn parse_path(path: Str) -> ?GrpcPathParts []
 // The inverse of `path_of`'s dot-dropping, so a router that parsed a
 // path can look the service up in the descriptor set it came from.
 pub fn full_name_of_path_service(service: Str) -> Str []
-    todo("grpcsvc.full_name_of_path_service")
+    if str.starts_with(service, ".")
+        service
+    else
+        "." + service
+
+// Every method of one service, in descriptor order, with its path
+// filled in.
+fn methods_of(svc: PbService) -> [GrpcMethodDesc]
+    var out: [GrpcMethodDesc] = []
+    let ms = svc.methods
+    for i in 0..list.len(ms)
+        list.push(out, method_desc(svc, ms[i]))
+    out
 
 // Every service a descriptor set declares, with its methods' paths
 // filled in.
@@ -107,15 +138,38 @@ pub fn full_name_of_path_service(service: Str) -> Str []
 // what a reflection-driven client calls on the descriptor it just
 // fetched.
 pub fn services_of(set: PbFileSet) -> [GrpcServiceDesc] []
-    todo("grpcsvc.services_of")
+    var out: [GrpcServiceDesc] = []
+    let files = set.files
+    for i in 0..list.len(files)
+        let svcs = files[i].services
+        for j in 0..list.len(svcs)
+            list.push(out, GrpcServiceDesc { full_name: svcs[j].full_name,
+                methods: methods_of(svcs[j]) })
+    out
 
 // One service by fully-qualified name, or `None`.
 pub fn service_of(set: PbFileSet, full_name: Str) -> ?GrpcServiceDesc []
-    todo("grpcsvc.service_of")
+    let all = services_of(set)
+    var at = 0 - 1
+    for i in 0..list.len(all)
+        if at < 0 and all[i].full_name == full_name
+            at = i
+    if at < 0
+        None
+    else
+        Some(all[at])
 
 // One method of a service by simple name, or `None`.
 pub fn method_of(svc: GrpcServiceDesc, name: Str) -> ?GrpcMethodDesc []
-    todo("grpcsvc.method_of")
+    let ms = svc.methods
+    var at = 0 - 1
+    for i in 0..list.len(ms)
+        if at < 0 and ms[i].name == name
+            at = i
+    if at < 0
+        None
+    else
+        Some(ms[at])
 
 // One method by the `:path` a request arrived at, or `None`.
 //
@@ -123,13 +177,20 @@ pub fn method_of(svc: GrpcServiceDesc, name: Str) -> ?GrpcMethodDesc []
 // method, in one call, because a router that did it in three would have
 // three places to get the dot wrong.
 pub fn method_of_path(set: PbFileSet, path: Str) -> ?GrpcMethodDesc []
-    todo("grpcsvc.method_of_path")
+    match parse_path(path)
+        None        => None
+        Some(parts) =>
+            match service_of(set, full_name_of_path_service(parts.service))
+                None      => None
+                Some(svc) => method_of(svc, parts.method)
 
 // The method descriptor for one `PbMethod` of one `PbService`.
 //
 // The bridge for a caller that already walked the descriptor itself.
 pub fn method_desc(svc: PbService, m: PbMethod) -> GrpcMethodDesc []
-    todo("grpcsvc.method_desc")
+    GrpcMethodDesc { service: svc.full_name, name: m.name,
+        path: path_of(svc.full_name, m.name), input_type: m.input_type,
+        output_type: m.output_type, streaming: m.streaming }
 
 // Whether the client may send more than one message.
 //
@@ -145,11 +206,17 @@ pub fn method_desc(svc: PbService, m: PbMethod) -> GrpcMethodDesc []
 //     println("${c} ${s}")   // false true
 // ```
 pub fn client_streams(m: GrpcMethodDesc) -> Bool []
-    todo("grpcsvc.client_streams")
+    match m.streaming
+        PbClientStream => true
+        PbBidiStream   => true
+        _              => false
 
 // Whether the server may send more than one message.
 pub fn server_streams(m: GrpcMethodDesc) -> Bool []
-    todo("grpcsvc.server_streams")
+    match m.streaming
+        PbServerStream => true
+        PbBidiStream   => true
+        _              => false
 
 // How many messages the client may send: 1 for unary and server
 // streaming, -1 for the two client-streaming shapes.
@@ -157,12 +224,18 @@ pub fn server_streams(m: GrpcMethodDesc) -> Bool []
 // -1 rather than a large number, so that a state machine comparing
 // against it cannot be made to pass by a peer sending enough.
 pub fn request_count(m: GrpcMethodDesc) -> Int []
-    todo("grpcsvc.request_count")
+    if client_streams(m)
+        0 - 1
+    else
+        1
 
 // How many messages the server may send: 1 for unary and client
 // streaming, -1 for the two server-streaming shapes.
 pub fn response_count(m: GrpcMethodDesc) -> Int []
-    todo("grpcsvc.response_count")
+    if server_streams(m)
+        0 - 1
+    else
+        1
 
 // ── the reflection service, named ───────────────────────────────────
 
@@ -175,7 +248,7 @@ pub fn response_count(m: GrpcMethodDesc) -> Int []
 // messages over this framing, and a program that has this package can
 // write it — and naming it is what tells a reader where to start.
 pub fn reflection_service_name() -> Str []
-    todo("grpcsvc.reflection_service_name")
+    ".grpc.reflection.v1.ServerReflection"
 
 // The path of the reflection service's one method:
 // `"/grpc.reflection.v1.ServerReflection/ServerReflectionInfo"`.
@@ -183,7 +256,7 @@ pub fn reflection_service_name() -> Str []
 // A bidirectional streaming method, which is why a reflection client
 // needs the whole call state machine rather than a unary shortcut.
 pub fn reflection_method_path() -> Str []
-    todo("grpcsvc.reflection_method_path")
+    path_of(reflection_service_name(), "ServerReflectionInfo")
 
 // The fully-qualified name of gRPC's health checking service:
 // `".grpc.health.v1.Health"`.
@@ -191,4 +264,4 @@ pub fn reflection_method_path() -> Str []
 // The other service every deployment has, and the one a load balancer
 // calls.  Named for the same reason.
 pub fn health_service_name() -> Str []
-    todo("grpcsvc.health_service_name")
+    ".grpc.health.v1.Health"
