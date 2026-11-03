@@ -4,7 +4,7 @@ Every published version, newest first. This file is on the publish
 allow-list, so it travels with the package: it is the only thing a
 consumer deciding whether to upgrade can read.
 
-## Unreleased — 2026-10-13
+## 0.1.0 — 2026-11-03
 
 ### Fixed
 
@@ -30,6 +30,9 @@ consumer deciding whether to upgrade can read.
   `trailers_only` and `finish_response`.  `GrpcCall` gains the field
   that holds it; the struct is opaque, and a caller builds one with
   `grpccall.call`.
+
+This release requires novo 0.23.0 or later.
+
 ## 0.1.0 — 2026-10-11
 
 **The implementation.**  Every body the interface release published as
@@ -88,6 +91,10 @@ the one the marker below excuses.
   `grpccall.on_trailers` refuses a message that arrived before any
   headers, and no peer can reach it: `on_data` refuses that message
   first.  The `// cov: skip` marker above the line says so.
+
+## 0.0.5 — 2026-10-25
+
+A call that passes a variable to a `var` parameter now writes the `var` marker, which the 0.21.1 compiler asks for (E2050).  The package needs Novo 0.21.1 or later.  A file that names a sibling module's type, function or constant now has the `use` line for that module (E2033, E2003).  No signature and no behaviour changed.
 
 ## 0.0.4 — 2026-09-28
 

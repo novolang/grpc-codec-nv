@@ -23,7 +23,7 @@ category    = "networking"
 tags = ["grpc", "rpc", "framing", "protobuf", "http2", "sans-io", "status-codes"]
 repository  = "https://github.com/novolang/grpc-codec-nv"
 maintainers = ["novo-lang"]
-novo        = ">= 0.20.2"
+novo        = ">= 0.23.0"
 
 # A library: no `main`, so `novo pkg build` type-checks and
 # effect-checks every module under `src/` and writes no binary.
