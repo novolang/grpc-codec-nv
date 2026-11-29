@@ -180,10 +180,8 @@ fn name_chars_ok(name: Str) -> Bool
     var ok = str.len(name) > 0
     for i in 0..str.len(name)
         let b = str.byte_at(name, i) ?? 0
-        let lower = b >= 'a' and b <= 'z'
-        let digit = b >= '0' and b <= '9'
         let mark = b == '-' or b == '_' or b == '.'
-        if not lower and not digit and not mark
+        if not ascii.is_lower(b) and not ascii.is_digit(b) and not mark
             ok = false
     ok
 
@@ -410,7 +408,7 @@ fn all_digits(text: Str) -> Bool
     var ok = str.len(text) > 0
     for i in 0..str.len(text)
         let b = str.byte_at(text, i) ?? 0
-        if b < '0' or b > '9'
+        if not ascii.is_digit(b)
             ok = false
     ok
 

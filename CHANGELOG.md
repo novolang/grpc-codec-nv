@@ -4,6 +4,13 @@ Every published version, newest first. This file is on the publish
 allow-list, so it travels with the package: it is the only thing a
 consumer deciding whether to upgrade can read.
 
+## 0.1.1 — 2026-11-29
+
+### Changed
+
+- grpcstatus and grpcmeta call `ascii.hex_value`, `ascii.hex_digit`, `ascii.is_lower` and `ascii.is_digit` where grpcstatus held a private `hex_value` and a table of hex digits, and grpcmeta tested lower-case letters and digits in line.  No signature and no answer changes.
+- The toolchain floor is 0.26.3, the release that has these calls.
+
 ## 0.1.0 — 2026-11-03
 
 ### Fixed

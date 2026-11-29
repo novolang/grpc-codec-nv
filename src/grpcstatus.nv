@@ -309,30 +309,12 @@ pub fn ok_trailers() -> GrpcTrailers []
 pub fn is_ok(t: GrpcTrailers) -> Bool []
     status_code(t.status) == 0
 
-// The sixteen hex digits, upper case, which is how the specification
-// spells the escape and how every server writes it.
-fn hex_digits() -> Str
-    "0123456789ABCDEF"
-
 // One byte as the two hex digits `%XX` carries.  Upper case on the way
-// out; `hex_value` accepts either case on the way back in.
+// out, which is how the specification spells the escape and how every
+// server writes it; `ascii.hex_value` accepts either case on the way
+// back in.
 fn hex_pair(b: Int) -> Str
-    let hi = b / 16 % 16
-    let lo = b % 16
-    str.slice(hex_digits(), hi, hi + 1) + str.slice(hex_digits(), lo, lo + 1)
-
-// The value of one hex digit, or -1 for a byte that is not one.  The
-// decoder needs the -1: a `%` that does not start an escape is a
-// literal `%` rather than a fault.
-fn hex_value(b: Int) -> Int
-    if b >= '0' and b <= '9'
-        b - '0'
-    else if b >= 'A' and b <= 'F'
-        b - '7'
-    else if b >= 'a' and b <= 'f'
-        b - 'W'
-    else
-        0 - 1
+    str.from_byte(ascii.hex_digit(b / 16, true)) + str.from_byte(ascii.hex_digit(b, true))
 
 // Percent-encode a message for the `grpc-message` header.
 //
@@ -377,8 +359,8 @@ pub fn decode_message(text: Str) -> Str []
     var i = 0
     while i < n
         let b = str.byte_at(text, i) ?? 0
-        let hi = hex_value(str.byte_at(text, i + 1) ?? 0)
-        let lo = hex_value(str.byte_at(text, i + 2) ?? 0)
+        let hi = ascii.hex_value(str.byte_at(text, i + 1) ?? 0)
+        let lo = ascii.hex_value(str.byte_at(text, i + 2) ?? 0)
         if b == '%' and i + 2 < n and hi >= 0 and lo >= 0
             list.push(parts, str.from_byte(hi * 16 + lo))
             i = i + 3

@@ -1,6 +1,6 @@
 [package]
 name        = "grpc-codec-nv"
-version     = "0.1.0"
+version     = "0.1.1"
 description = "gRPC without a socket: the five-byte length-prefixed message framing as a feed-and-drain deframer, the seventeen status codes and the grpc-status trailers as values, metadata and grpc-timeout as values, the application/grpc content-type rules, service descriptors over protobuf-nv's, and one call as a state machine that says what the host must send over an HTTP/2 stream it owns."
 license     = "Apache-2.0"
 
@@ -23,7 +23,7 @@ category    = "networking"
 tags = ["grpc", "rpc", "framing", "protobuf", "http2", "sans-io", "status-codes"]
 repository  = "https://github.com/novolang/grpc-codec-nv"
 maintainers = ["novo-lang"]
-novo        = ">= 0.23.0"
+novo        = ">= 0.26.3"
 
 # A library: no `main`, so `novo pkg build` type-checks and
 # effect-checks every module under `src/` and writes no binary.
